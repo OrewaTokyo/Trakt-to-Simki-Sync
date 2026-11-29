@@ -32,6 +32,10 @@ object Store {
     var traktClientSecret: String
         get() = gs("trakt_client_secret")
         set(v) = ps("trakt_client_secret", v)
+    /** Only used when refreshing the Trakt login, and only if the user set one. */
+    var traktRedirect: String
+        get() = gs("trakt_redirect")
+        set(v) = ps("trakt_redirect", v)
     var simklClientId: String
         get() = gs("simkl_client_id")
         set(v) = ps("simkl_client_id", v)

@@ -18,16 +18,32 @@ A debug-signed and a release-signed build can't update each other - uninstall fi
 
 ## One-time setup
 
-1. **Trakt app** - https://trakt.tv/oauth/applications/new
-   - Redirect URI: `urn:ietf:wg:oauth:2.0:oob`
-   - Copy the *Client ID* and *Client Secret*.
+1. **Trakt app** - https://developer.trakt.tv/apps
+   - Copy the *Client ID*. New Trakt apps have **no Client Secret**, and this app doesn't need one
+     (leave that field empty; older apps that still have one can paste it).
+   - Sign-in uses Trakt's device code, so the app's redirect URI isn't used for it. If Trakt asks you to
+     enter one, put the same value in the app's *Trakt redirect URI* box; it is only used to renew the login.
 2. **Simkl app** - https://simkl.com/settings/developer/
    - OAuth 2.0 (AUTH V2) type. Copy the *Client ID*.
-3. In the app, paste the three keys and tap **Save keys**.
+3. In the app, paste the Trakt and Simkl Client IDs and tap **Save keys**.
 4. Tap **Connect Trakt** and **Connect Simkl**. Each shows a code: tap **Open link**,
    sign in, approve, come back. You only do this once.
 5. Leave **Preview only** ticked and tap the button first. It lists what would be sent
    and changes nothing. Untick it and tap **Sync now** when it looks right.
+
+## Read-only on Trakt
+
+The app never writes to your Trakt account. Every network request passes one check
+(`Guard` in `Net.kt`) before it is sent:
+
+- `api.trakt.tv`: only `GET /sync/history` (reading your history). Anything else is blocked.
+- `auth.trakt.tv`: only the sign-in calls (device code, device token, renew login).
+- Any other Trakt address, any non-https address and any unknown host is blocked.
+
+The sync log ends with a line like "Trakt: 3 read request(s), 0 changes made".
+Trakt can't limit a login to read-only on its side, so this protection is in the app's code.
+Disconnecting only forgets the login on your phone; to cut the app off completely, remove it
+in your Trakt account's connected apps.
 
 ## How it behaves
 

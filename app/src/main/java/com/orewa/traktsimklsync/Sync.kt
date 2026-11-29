@@ -250,10 +250,12 @@ object SyncEngine {
     }
 
     private fun doSync(dryRun: Boolean) {
-        if (Store.traktClientId.isEmpty() || Store.traktClientSecret.isEmpty() || Store.simklClientId.isEmpty()) {
-            throw SyncError("Fill in and save all three API keys first.")
+        if (Store.traktClientId.isEmpty() || Store.simklClientId.isEmpty()) {
+            throw SyncError("Fill in and save the Trakt and Simkl Client IDs first.")
         }
+        Guard.traktReads.set(0)
         val synced = Store.loadSynced()
+        log("Trakt is read-only here: this app can only read your watch history.")
         log("Reading your Trakt history...")
         val entries = Trakt.history { m -> log(m) }
         val fresh = entries
@@ -309,6 +311,7 @@ object SyncEngine {
         }
 
         if (skipped > 0) log("$skipped play(s) had no usable date or ids and were skipped.")
+        log("Trakt: ${Guard.traktReads.get()} read request(s), 0 changes made to your Trakt account.")
         if (dryRun) {
             log("Preview done: would send about $movies movies and $episodes episodes. Nothing was changed.")
         } else {

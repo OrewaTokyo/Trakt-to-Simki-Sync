@@ -30,12 +30,8 @@ object Auth {
 
     /** Returns an error message, or null when the login started. */
     fun start(svc: String): String? {
-        val ready = if (svc == "trakt") {
-            Store.traktClientId.isNotEmpty() && Store.traktClientSecret.isNotEmpty()
-        } else {
-            Store.simklClientId.isNotEmpty()
-        }
-        if (!ready) return "Save your API keys first."
+        val ready = if (svc == "trakt") Store.traktClientId.isNotEmpty() else Store.simklClientId.isNotEmpty()
+        if (!ready) return "Save your Client ID first."
         val gen = gens.getValue(svc).incrementAndGet()
         states[svc] = AuthState("starting", "Contacting " + (if (svc == "trakt") "Trakt" else "Simkl") + "...")
         onChange?.invoke()
@@ -58,9 +54,8 @@ object Auth {
 
     private fun runTrakt(gen: Int) {
         val cid = Store.traktClientId
-        val secret = Store.traktClientSecret
         val first = Net.call(
-            "POST", Trakt.BASE + "/oauth/device/code", Trakt.headers(),
+            "POST", Trakt.AUTH + "/oauth/device/code", Trakt.headers(),
             json = JSONObject().put("client_id", cid)
         )
         val d = first.obj()
@@ -84,8 +79,7 @@ object Auth {
             val body = JSONObject()
             body.put("code", deviceCode)
             body.put("client_id", cid)
-            body.put("client_secret", secret)
-            val p = Net.call("POST", Trakt.BASE + "/oauth/device/token", Trakt.headers(), json = body)
+            val p = Net.call("POST", Trakt.AUTH + "/oauth/device/token", Trakt.headers(), json = Trakt.withOptionalSecret(body))
             val o = p.obj()
             if (p.status == 200 && o != null && o.has("access_token")) {
                 Trakt.saveTokens(o)
@@ -98,7 +92,7 @@ object Auth {
                 continue
             }
             val msg = when (p.status) {
-                404 -> "Trakt didn't recognise the code or the Client Secret."
+                404 -> "Trakt didn't recognise the code or the Client ID."
                 409 -> "That code was already used. Tap Connect again."
                 410 -> "The code expired. Tap Connect again."
                 418 -> "Access was denied on Trakt."

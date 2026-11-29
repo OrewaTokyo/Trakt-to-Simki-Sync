@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private lateinit var scroll: ScrollView
     private lateinit var etTraktId: EditText
     private lateinit var etTraktSecret: EditText
+    private lateinit var etTraktRedirect: EditText
     private lateinit var etSimklId: EditText
     private lateinit var trakt: AccountViews
     private lateinit var simkl: AccountViews
@@ -166,13 +167,16 @@ class MainActivity : Activity() {
 
         root.addView(heading("API keys"))
         etTraktId = edit("Trakt Client ID", false, 7001)
-        etTraktSecret = edit("Trakt Client Secret", true, 7002)
+        etTraktSecret = edit("Trakt Client Secret (optional - leave empty if none)", true, 7002)
+        etTraktRedirect = edit("Trakt redirect URI (optional)", false, 7006)
         etSimklId = edit("Simkl Client ID", false, 7003)
         etTraktId.setText(Store.traktClientId)
         etTraktSecret.setText(Store.traktClientSecret)
+        etTraktRedirect.setText(Store.traktRedirect)
         etSimklId.setText(Store.simklClientId)
         root.addView(etTraktId)
         root.addView(etTraktSecret)
+        root.addView(etTraktRedirect)
         root.addView(etSimklId)
         root.addView(button("Save keys") {
             saveKeys()
@@ -194,6 +198,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(heading("Sync"))
+        root.addView(text("Read-only on Trakt: this app can only read your watch history. It never adds, edits or deletes anything on your Trakt account.", 13f, muted, false))
         dry = CheckBox(this)
         dry.id = 7004
         dry.text = "Preview only (change nothing)"
@@ -249,6 +254,7 @@ class MainActivity : Activity() {
     private fun saveKeys() {
         Store.traktClientId = etTraktId.text.toString().trim()
         Store.traktClientSecret = etTraktSecret.text.toString().trim()
+        Store.traktRedirect = etTraktRedirect.text.toString().trim()
         Store.simklClientId = etSimklId.text.toString().trim()
     }
 
