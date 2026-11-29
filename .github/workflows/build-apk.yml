@@ -17,6 +17,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check project files are at the repo root
+        run: |
+          echo "Repo root contains:"
+          ls -la
+          for f in settings.gradle build.gradle app/build.gradle app/src/main/AndroidManifest.xml; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing $f - the project files are not at the repo root"
+              exit 1
+            fi
+          done
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -57,7 +68,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle "$BUILD_TASK" --stacktrace
+        run: gradle "$BUILD_TASK" --console=plain
 
       - uses: actions/upload-artifact@v4
         with:
