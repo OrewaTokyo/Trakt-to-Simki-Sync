@@ -1,0 +1,50 @@
+package com.orewa.traktsimklsync
+
+import org.json.JSONObject
+
+/** Simkl AUTH V2: device-code login, 7-day access token, refresh token. */
+object Simkl {
+    const val BASE = "https://api.simkl.com"
+
+    fun saveTokens(o: JSONObject) {
+        Store.simklAccess = o.getString("access_token")
+        if (!o.isNull("refresh_token")) {
+            Store.simklRefresh = o.getString("refresh_token")
+        }
+        Store.simklExpires = nowSec() + o.optLong("expires_in", 604800L)
+    }
+
+    fun ensureToken(force: Boolean = false): String = synchronized(Store.tokenLock) {
+        val access = Store.simklAccess
+        if (access.isEmpty()) throw SyncError("Simkl is not connected. Tap 'Connect Simkl'.")
+        if (!force && Store.simklExpires - nowSec() > 86400L) return@synchronized access
+        val refresh = Store.simklRefresh
+        if (refresh.isEmpty()) throw SyncError("Simkl login expired. Tap 'Connect Simkl' again.")
+        val r = Net.call(
+            "POST", "$BASE/oauth2/token",
+            formBody = Net.form(
+                "grant_type" to "refresh_token",
+                "client_id" to Store.simklClientId,
+                "refresh_token" to refresh
+            )
+        )
+        val o = r.obj()
+        if (r.status != 200 || o == null || !o.has("access_token")) {
+            throw SyncError("Simkl token refresh failed (${r.status}). Tap 'Connect Simkl' again.")
+        }
+        saveTokens(o)
+        Store.simklAccess
+    }
+
+    fun postHistory(body: JSONObject): Resp {
+        for (attempt in 0..1) {
+            val token = ensureToken(attempt == 1)
+            val url = BASE + "/sync/history?client_id=" + Net.enc(Store.simklClientId) +
+                "&app-name=" + Net.APP_NAME + "&app-version=" + Net.APP_VERSION
+            val r = Net.call("POST", url, mapOf("Authorization" to "Bearer $token"), json = body)
+            if (r.status == 401 && attempt == 0) continue
+            return r
+        }
+        throw SyncError("Simkl rejected the login. Tap 'Connect Simkl' again.")
+    }
+}

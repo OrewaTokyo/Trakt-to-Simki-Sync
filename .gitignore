@@ -1,7 +1,13 @@
-# Keys, login tokens and sync state - NEVER commit these
-data/
-*.bad
-__pycache__/
+# Android / Gradle
+.gradle/
 build/
-dist/
-*.spec
+local.properties
+.idea/
+*.iml
+*.apk
+*.aab
+
+# Signing keys - NEVER commit
+*.jks
+*.keystore
+keystore.b64
