@@ -1,0 +1,7 @@
+# Keys, login tokens and sync state - NEVER commit these
+data/
+*.bad
+__pycache__/
+build/
+dist/
+*.spec
