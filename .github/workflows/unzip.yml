@@ -1,0 +1,42 @@
+name: Unzip
+
+# Push a .zip to the repo root -> this extracts it over the repo and deletes the zip.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "*.zip"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract zip files in repo root
+        run: |
+          shopt -s nullglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then echo "No zip found."; exit 0; fi
+          for z in "${zips[@]}"; do
+            echo "Extracting $z"
+            # .github is skipped on purpose: the default token can't change workflow files
+            unzip -o "$z" -x ".github/*" "__MACOSX/*"
+            rm -f "$z"
+          done
+
+      - name: Commit changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing changed."
+          else
+            git commit -m "Unzip upload"
+            git push
+          fi
