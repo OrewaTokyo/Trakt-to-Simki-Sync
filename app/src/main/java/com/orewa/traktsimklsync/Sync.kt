@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.TreeMap
 
 /** Trakt plays sent to Simkl per request. */
@@ -205,6 +206,18 @@ fun failedKeys(resp: JSONObject?, index: Map<String, String>): Failed {
     return Failed(keys, notes, unmatched)
 }
 
+/** Moves a UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) by whole days. Returns it unchanged if it can't be parsed. */
+fun shiftDays(ts: String, days: Int): String {
+    return try {
+        val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        f.timeZone = TimeZone.getTimeZone("UTC")
+        val d = f.parse(ts)
+        if (d == null) ts else f.format(Date(d.time + days * 86400000L))
+    } catch (e: Exception) {
+        ts
+    }
+}
+
 object SyncEngine {
     private val lock = Any()
     private val lines = ArrayList<String>()
@@ -212,6 +225,12 @@ object SyncEngine {
     @Volatile
     var running: Boolean = false
         private set
+
+    @Volatile
+    var progressDone: Int = 0
+
+    @Volatile
+    var progressTotal: Int = 0
 
     @Volatile
     var onChange: (() -> Unit)? = null
@@ -249,27 +268,88 @@ object SyncEngine {
         return true
     }
 
+    private fun pick(entries: List<JSONObject>, synced: Set<Long>, unmatched: Set<Long>): List<JSONObject> {
+        return entries
+            .filter {
+                val id = it.optLong("id", -1L)
+                !synced.contains(id) && !unmatched.contains(id)
+            }
+            .sortedBy { normTs(jstr(it, "watched_at")) ?: "" }
+    }
+
+    private fun logRequests() {
+        log(
+            "Requests this sync: Trakt ${Guard.traktReads.get()} read(s), Simkl ${Simkl.posts.get()} write(s). " +
+                "0 changes made to your Trakt account."
+        )
+    }
+
     private fun doSync(dryRun: Boolean) {
         if (Store.traktClientId.isEmpty() || Store.simklClientId.isEmpty()) {
-            throw SyncError("Fill in and save the Trakt and Simkl Client IDs first.")
+            throw SyncError("Fill in and save the Trakt and Simkl Client IDs first (Settings, at the bottom).")
         }
         Guard.traktReads.set(0)
+        Simkl.posts.set(0)
+        progressDone = 0
+        progressTotal = 0
         val synced = Store.loadSynced()
+        val unmatched = Store.loadUnmatched()
         log("Trakt is read-only here: this app can only read your watch history.")
-        log("Reading your Trakt history...")
-        val entries = Trakt.history { m -> log(m) }
-        val fresh = entries
-            .filter { !synced.contains(it.optLong("id", -1L)) }
-            .sortedBy { normTs(jstr(it, "watched_at")) ?: "" }
-        log("Trakt has ${entries.size} plays; ${fresh.size} not synced yet.")
-        if (fresh.isEmpty()) log("Nothing to do - Simkl is already up to date.")
 
+        // Step 1: one small read that tells us whether anything changed since the last complete sync.
+        val savedStamp = Store.traktHistoryStamp
+        val cursor = Store.traktCursor
+        val stamp = Trakt.historyStamp()
+        if (cursor.isNotEmpty() && stamp.isNotEmpty() && stamp == savedStamp) {
+            log("Nothing new on Trakt since your last sync (checked with 1 request).")
+            if (!dryRun) {
+                Store.lastSync = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+                Store.lastMovies = 0L
+                Store.lastEpisodes = 0L
+            }
+            logRequests()
+            return
+        }
+
+        // Step 2: first sync reads everything once; later syncs read only plays since the cache marker.
+        var incremental = cursor.isNotEmpty()
+        var entries: List<JSONObject>
+        if (incremental) {
+            val since = shiftDays(cursor, -1)
+            log("Reading only plays since $since. Your full history is already remembered.")
+            entries = Trakt.history(since) { m -> log(m) }
+        } else {
+            log("First sync: reading your full Trakt history. It is remembered, so later syncs only read what is new.")
+            entries = Trakt.history(null) { m -> log(m) }
+        }
+        var fresh = pick(entries, synced, unmatched)
+        if (incremental && fresh.isEmpty() && stamp.isNotEmpty() && stamp != savedStamp) {
+            log("Trakt reports a change but no newer plays. Checking the full list once (back-dated plays)...")
+            entries = Trakt.history(null) { m -> log(m) }
+            fresh = pick(entries, synced, unmatched)
+            incremental = false
+        }
+        val newest = entries.maxOfOrNull { normTs(jstr(it, "watched_at")) ?: "" } ?: ""
+        val heldBack = entries.count {
+            val id = it.optLong("id", -1L)
+            unmatched.contains(id) && !synced.contains(id)
+        }
+        log(
+            "Read ${entries.size} plays from Trakt; ${fresh.size} to send." +
+                (if (heldBack > 0) " $heldBack skipped (Simkl could not match them earlier)." else "")
+        )
+        if (fresh.isEmpty()) log("Nothing to send - Simkl is already up to date.")
+
+        // Step 3: send to Simkl in batches, at most 1 write per second (Simkl's rule).
         val tvdb = Store.useTvdbAnime
         val total = (fresh.size + CHUNK - 1) / CHUNK
+        progressTotal = total
         var movies = 0
         var episodes = 0
-        var notFound = 0
         var skipped = 0
+        var untraced = 0
+        var stopped = false
+        val unmatchedNames = HashMap<String, Int>()
         var start = 0
         var n = 0
         while (start < fresh.size) {
@@ -285,9 +365,13 @@ object SyncEngine {
                 }
                 movies += b.movies
                 episodes += b.episodes
+                progressDone = n
                 continue
             }
-            if (b.movies + b.episodes == 0) continue
+            if (b.movies + b.episodes == 0) {
+                progressDone = n
+                continue
+            }
             val r = Simkl.postHistory(b.payload)
             val o = r.obj()
             if ((r.status != 200 && r.status != 201) || o == null) {
@@ -299,29 +383,58 @@ object SyncEngine {
             movies += addedMovies
             episodes += addedEpisodes
             val f = failedKeys(o, b.index)
-            for (name in f.notes) log("    Simkl could not match: $name")
-            notFound += f.notes.size
-            if (f.unmatched > 0) log("    (${f.unmatched} unmatched item(s) could not be traced back; treated as done)")
+            for (name in f.notes) {
+                unmatchedNames[name] = (unmatchedNames[name] ?: 0) + 1
+            }
+            untraced += f.unmatched
             for ((key, hist) in b.histByKey) {
-                if (!f.keys.contains(key)) synced.addAll(hist)
+                if (f.keys.contains(key)) unmatched.addAll(hist) else synced.addAll(hist)
             }
             Store.saveSynced(synced)
-            log("Batch $n/$total: Simkl added $addedMovies movies, $addedEpisodes episodes")
-            Thread.sleep(500L)
+            Store.saveUnmatched(unmatched)
+            progressDone = n
+            val left = r.header("x-ratelimit-remaining")?.toIntOrNull()
+            log(
+                "Batch $n/$total: Simkl added $addedMovies movies, $addedEpisodes episodes" +
+                    (if (left != null) " ($left Simkl requests left today)" else "")
+            )
+            if (left != null && left <= 2 && n < total) {
+                log("Stopping early: Simkl's daily request limit is almost used up. Progress is saved. Tap Sync again after midnight US Eastern.")
+                stopped = true
+                break
+            }
         }
 
         if (skipped > 0) log("$skipped play(s) had no usable date or ids and were skipped.")
-        log("Trakt: ${Guard.traktReads.get()} read request(s), 0 changes made to your Trakt account.")
+        if (unmatchedNames.isNotEmpty()) {
+            val top = unmatchedNames.entries.sortedByDescending { it.value }.take(12)
+            log(
+                "Simkl could not match ${unmatchedNames.size} title(s): " + top.joinToString(", ") { it.key } +
+                    (if (unmatchedNames.size > top.size) ", ..." else "")
+            )
+            log("They are not re-sent on every sync. Settings > Retry unmatched tries them again.")
+        }
+        if (untraced > 0) log("($untraced unmatched item(s) could not be traced back to a play and were treated as done.)")
+
         if (dryRun) {
-            log("Preview done: would send about $movies movies and $episodes episodes. Nothing was changed.")
+            log("Preview done: would send about $movies movies and $episodes episodes. Nothing was changed or saved.")
         } else {
+            if (!stopped) {
+                // Sync cache: remember how far we have read so the next sync only asks for newer plays.
+                if (stamp.isNotEmpty()) Store.traktHistoryStamp = stamp
+                if (newest.isNotEmpty()) {
+                    val old = Store.traktCursor
+                    Store.traktCursor = if (old.isNotEmpty() && old > newest) old else newest
+                }
+            }
             Store.lastSync = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
             Store.lastMovies = movies.toLong()
             Store.lastEpisodes = episodes.toLong()
-            log("Done. Simkl added $movies movies and $episodes episodes ($notFound not matched).")
+            log("Done. Simkl added $movies movies and $episodes episodes.")
             if (movies + episodes == 0 && fresh.isNotEmpty()) {
                 log("Note: Simkl ignores plays already marked watched, so their existing dates are kept.")
             }
         }
+        logRequests()
     }
 }

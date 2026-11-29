@@ -34,7 +34,7 @@ fun nowSec(): Long = System.currentTimeMillis() / 1000
 /**
  * Read-only safeguard for Trakt. Every request in the app goes through Net.call, which runs this
  * check first, so nothing can write to or change a Trakt account:
- *  - api.trakt.tv: ONLY "GET /sync/history" (reading your watch history).
+ *  - api.trakt.tv: ONLY "GET /sync/history" and "GET /sync/last_activities" (reading).
  *  - auth.trakt.tv: ONLY the sign-in calls (device code, device token, token refresh).
  *  - any other Trakt address, any non-https address, and any unknown host is blocked.
  * Simkl is the only other host the app may talk to.
@@ -50,7 +50,7 @@ object Guard {
         val path = u.path
         if (u.protocol != "https") throw SyncError("Blocked: only https requests are allowed.")
         if (host == "api.trakt.tv") {
-            if (m == "GET" && path == "/sync/history") {
+            if (m == "GET" && (path == "/sync/history" || path == "/sync/last_activities")) {
                 traktReads.incrementAndGet()
                 return
             }
@@ -121,10 +121,20 @@ object Net {
                         hdrs[k.lowercase()] = v[0]
                     }
                 }
-                val retryable = status == 429 || status == 502 || status == 503 || status == 504
+                // Simkl: a 429 naming a *_limit_exceeded error is the DAILY quota (hours away): never retry it.
+                // A bare 429 is the per-second burst limit (clears in ~1s). 400 RATE_LIMIT is the short
+                // per-user write lock. Trakt: honour Retry-After. Long waits are reported, not slept through.
+                val isSimkl = url.contains("simkl.com")
+                val dailyLimit = status == 429 && text.contains("limit_exceeded")
+                val writeLock = status == 400 && isSimkl && text.contains("RATE_LIMIT")
+                val retryable = !dailyLimit &&
+                    (status == 429 || status == 502 || status == 503 || status == 504 || writeLock)
                 if (retryable && attempt < retries) {
-                    val wait = hdrs["retry-after"]?.toDoubleOrNull() ?: Math.pow(2.0, (attempt + 1).toDouble())
-                    Thread.sleep((minOf(wait, 60.0) * 1000).toLong())
+                    var wait = hdrs["retry-after"]?.toDoubleOrNull() ?: Math.pow(2.0, (attempt + 1).toDouble())
+                    if (isSimkl && status == 429) wait = 1.5
+                    if (writeLock) wait = 5.0
+                    if (wait > 90.0) return Resp(status, text, hdrs)
+                    Thread.sleep((wait * 1000).toLong())
                     continue
                 }
                 return Resp(status, text, hdrs)

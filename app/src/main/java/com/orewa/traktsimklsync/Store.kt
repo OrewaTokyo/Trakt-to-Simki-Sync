@@ -88,10 +88,27 @@ object Store {
         p.edit().remove("simkl_access").remove("simkl_refresh").remove("simkl_expires").apply()
     }
 
-    fun loadSynced(): HashSet<Long> {
+    /** Trakt's "last watched" marker from the last COMPLETE sync; lets us skip re-reading history. */
+    var traktHistoryStamp: String
+        get() = gs("trakt_history_stamp")
+        set(v) = ps("trakt_history_stamp", v)
+    /**
+     * Sync cache: the newest Trakt play (UTC) already handled by a COMPLETE sync. Later syncs ask Trakt
+     * only for plays since this date instead of reading the whole history again. "" = never synced.
+     */
+    var traktCursor: String
+        get() = gs("trakt_cursor")
+        set(v) = ps("trakt_cursor", v)
+    var unmatchedCount: Long
+        get() = gl("unmatched_count")
+        set(v) = pl("unmatched_count", v)
+
+    private fun unmatchedFile(): File = File(idsFile.parentFile, "unmatched_ids.txt")
+
+    private fun loadIds(f: File): HashSet<Long> {
         val s = HashSet<Long>()
-        if (idsFile.exists()) {
-            idsFile.forEachLine { line ->
+        if (f.exists()) {
+            f.forEachLine { line ->
                 val v = line.trim().toLongOrNull()
                 if (v != null) {
                     s.add(v)
@@ -101,24 +118,55 @@ object Store {
         return s
     }
 
-    fun saveSynced(s: Set<Long>) {
-        val tmp = File(idsFile.parentFile, "synced_ids.tmp")
+    private fun saveIds(f: File, s: Set<Long>) {
+        val tmp = File(f.parentFile, f.name + ".tmp")
         tmp.bufferedWriter().use { w ->
             for (v in s) {
                 w.write(v.toString())
                 w.newLine()
             }
         }
-        if (!tmp.renameTo(idsFile)) {
-            idsFile.delete()
-            tmp.renameTo(idsFile)
+        if (!tmp.renameTo(f)) {
+            f.delete()
+            tmp.renameTo(f)
         }
+    }
+
+    fun loadSynced(): HashSet<Long> = loadIds(idsFile)
+
+    fun saveSynced(s: Set<Long>) {
+        saveIds(idsFile, s)
         syncedCount = s.size.toLong()
+    }
+
+    /** Plays Simkl could not match. They are not re-sent every sync (that only wastes requests). */
+    fun loadUnmatched(): HashSet<Long> = loadIds(unmatchedFile())
+
+    fun saveUnmatched(s: Set<Long>) {
+        saveIds(unmatchedFile(), s)
+        unmatchedCount = s.size.toLong()
+    }
+
+    fun clearUnmatched() {
+        unmatchedFile().delete()
+        unmatchedCount = 0L
+        traktHistoryStamp = ""
+        traktCursor = ""
+    }
+
+    /** Forget only the cache marker: the next sync re-reads the full Trakt list (already-sent plays are skipped). */
+    fun resetCursor() {
+        traktHistoryStamp = ""
+        traktCursor = ""
     }
 
     fun forgetSynced() {
         idsFile.delete()
+        unmatchedFile().delete()
         syncedCount = 0L
+        unmatchedCount = 0L
+        traktHistoryStamp = ""
+        traktCursor = ""
         lastSync = ""
         lastMovies = 0L
         lastEpisodes = 0L

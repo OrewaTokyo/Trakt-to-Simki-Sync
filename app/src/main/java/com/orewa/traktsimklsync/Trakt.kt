@@ -68,18 +68,35 @@ object Trakt {
             val token = ensureToken(attempt == 1)
             val r = Net.call("GET", API + path, headers(token))
             if (r.status == 401 && attempt == 0) continue
+            if (r.status == 429) {
+                val wait = r.header("retry-after") ?: "a few"
+                throw SyncError("Trakt is rate limiting this app (about 1000 reads per 5 minutes). Try again in $wait seconds.")
+            }
             if (r.status != 200) throw SyncError("Trakt $path returned ${r.status}: ${r.body.take(200)}")
             return r
         }
         throw SyncError("Trakt rejected the login. Tap 'Connect Trakt' again.")
     }
 
+    /**
+     * One small read that says whether the watch history changed (Trakt's recommended way to avoid
+     * re-downloading it). Returns "" if Trakt's answer has no watched markers, which turns the check off.
+     */
+    fun historyStamp(): String {
+        val o = get("/sync/last_activities").obj() ?: return ""
+        val m = jstr(o.optJSONObject("movies"), "watched_at") ?: ""
+        val e = jstr(o.optJSONObject("episodes"), "watched_at") ?: ""
+        if (m.isEmpty() && e.isEmpty()) return ""
+        return "$m|$e"
+    }
+
     /** Every play in the account, all pages. Read-only. */
-    fun history(log: (String) -> Unit): List<JSONObject> {
+    fun history(startAt: String?, log: (String) -> Unit): List<JSONObject> {
         val out = ArrayList<JSONObject>()
         var page = 1
         while (true) {
-            val r = get("/sync/history?page=$page&limit=1000")
+            val since = if (startAt != null) "&start_at=" + Net.enc(startAt) else ""
+            val r = get("/sync/history?page=$page&limit=1000$since")
             val arr = r.arr() ?: JSONArray()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i)
@@ -89,6 +106,7 @@ object Trakt {
             log("Trakt history page $page/$pages (${out.size} plays so far)")
             if (page >= pages) break
             page++
+            Thread.sleep(250L)
         }
         return out
     }

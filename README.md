@@ -36,7 +36,7 @@ A debug-signed and a release-signed build can't update each other - uninstall fi
 The app never writes to your Trakt account. Every network request passes one check
 (`Guard` in `Net.kt`) before it is sent:
 
-- `api.trakt.tv`: only `GET /sync/history` (reading your history). Anything else is blocked.
+- `api.trakt.tv`: only `GET /sync/history` and `GET /sync/last_activities` (reading). Anything else is blocked.
 - `auth.trakt.tv`: only the sign-in calls (device code, device token, renew login).
 - Any other Trakt address, any non-https address and any unknown host is blocked.
 
@@ -47,7 +47,11 @@ in your Trakt account's connected apps.
 
 ## How it behaves
 
-- Reads your full Trakt history each time and skips plays already sent.
+- **Sync cache:** the first sync reads your whole Trakt history and remembers how far it got.
+  Every later sync first asks Trakt one small question (`/sync/last_activities`: anything new?). If not,
+  it stops there. If yes, it reads only the plays since the last sync, not the whole list again.
+  *Settings > Re-read full Trakt history* forces a full read. If Trakt reports a change but no newer
+  plays, the app checks the full list once, so back-dated plays are not missed.
 - Sends the exact Trakt `watched_at` (UTC, to the second) for every movie and episode.
 - Simkl ignores plays that are **already marked watched**, so existing dates on Simkl
   are not overwritten. Only new plays get the Trakt timestamp.
@@ -57,6 +61,21 @@ in your Trakt account's connected apps.
   Untick it if anime episodes land on the wrong numbers.
 - Titles Simkl can't match are listed in the log and retried on the next sync.
 - Keep the app open until the log says Done. If interrupted, the next sync carries on.
+
+## API usage (follows the official Trakt and Simkl guidance)
+
+- **Trakt:** reads are gated by `/sync/last_activities` and then limited with `start_at`. Pagination
+  follows the response headers, `Retry-After` is honoured, and pages are paced. Trakt allows about
+  1000 reads per 5 minutes; a normal sync uses 1 to 3.
+- **Simkl:** writes are batched (300 plays per request) and sent at most 1 per second, which is Simkl's
+  write limit. Free accounts get 500 requests a day (PRO 1000, VIP 10000), shared with other apps
+  connected to the same account. The app reads `X-RateLimit-Remaining`, shows it in the log, and stops
+  cleanly before the quota runs out. A short burst limit is retried after about a second; the daily
+  limit is never retried: it stops and tells you.
+- Plays Simkl can't match are remembered and **not re-sent on every sync**. *Settings > Retry unmatched
+  plays* tries them again.
+- The app never polls in the background. It only talks to the services when you tap the button.
+- The sync log ends with the number of requests made.
 
 ## Privacy
 

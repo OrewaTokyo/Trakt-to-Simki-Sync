@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -22,11 +23,12 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
-/** One account block: status line, connect/disconnect buttons, and the code box. */
+/** One account block (inside Settings): status line, connect/disconnect buttons, and the code box. */
 class AccountViews(
     val svc: String,
     val title: String,
@@ -51,22 +53,34 @@ class MainActivity : Activity() {
     private var muted = 0
     private var okColor = 0
     private var errColor = 0
+    private var panel = 0
+    private var accent = 0
+    private var accentFg = 0
     private var logBg = 0
     private var logFg = 0
 
+    private var settingsOpen = false
+
     private lateinit var scroll: ScrollView
+    private lateinit var syncBtn: Button
+    private lateinit var dry: CheckBox
+    private lateinit var hint: TextView
+    private lateinit var bar: ProgressBar
+    private lateinit var barText: TextView
+    private lateinit var summary: TextView
+    private lateinit var logView: TextView
+    private lateinit var settingsHeader: TextView
+    private lateinit var settingsBody: LinearLayout
     private lateinit var etTraktId: EditText
     private lateinit var etTraktSecret: EditText
     private lateinit var etTraktRedirect: EditText
     private lateinit var etSimklId: EditText
     private lateinit var trakt: AccountViews
     private lateinit var simkl: AccountViews
-    private lateinit var dry: CheckBox
     private lateinit var anime: CheckBox
-    private lateinit var syncBtn: Button
+    private lateinit var recheckBtn: Button
+    private lateinit var retryBtn: Button
     private lateinit var resetBtn: Button
-    private lateinit var summary: TextView
-    private lateinit var logView: TextView
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
@@ -74,6 +88,23 @@ class MainActivity : Activity() {
         (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     private fun pick(light: String, dark: String): Int = Color.parseColor(if (isNight()) dark else light)
+
+    private fun rounded(color: Int, radiusDp: Int): GradientDrawable {
+        val d = GradientDrawable()
+        d.setColor(color)
+        d.cornerRadius = dp(radiusDp).toFloat()
+        return d
+    }
+
+    private fun lp(top: Int): LinearLayout.LayoutParams {
+        val p = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        p.topMargin = dp(top)
+        return p
+    }
+
+    private fun addTo(parent: LinearLayout, v: View, top: Int) {
+        parent.addView(v, lp(top))
+    }
 
     private fun text(s: String, sp: Float, color: Int, bold: Boolean): TextView {
         val t = TextView(this)
@@ -84,10 +115,12 @@ class MainActivity : Activity() {
         return t
     }
 
-    private fun heading(s: String): TextView {
-        val t = text(s, 18f, fg, true)
-        t.setPadding(0, dp(26), 0, dp(6))
-        return t
+    private fun card(): LinearLayout {
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        c.background = rounded(panel, 14)
+        c.setPadding(dp(16), dp(16), dp(16), dp(16))
+        return c
     }
 
     private fun edit(hint: String, secret: Boolean, id: Int): EditText {
@@ -116,14 +149,20 @@ class MainActivity : Activity() {
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
 
+    private fun sectionTitle(s: String): TextView {
+        val t = text(s, 16f, fg, true)
+        t.setPadding(0, dp(18), 0, dp(4))
+        return t
+    }
+
     private fun accountBlock(svc: String, title: String): AccountViews {
         val status = text(title, 16f, fg, true)
-        val connect = button("Connect $title") { onConnect(svc) }
+        val connect = button("Connect") { onConnect(svc) }
         val disconnect = button("Disconnect") { onDisconnect(svc) }
 
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
-        box.setPadding(dp(12), dp(10), dp(12), dp(10))
+        box.setPadding(dp(4), dp(8), dp(4), dp(8))
         val message = text("", 14f, muted, false)
         val code = text("", 28f, fg, true)
         code.typeface = Typeface.MONOSPACE
@@ -139,33 +178,93 @@ class MainActivity : Activity() {
         box.addView(actions)
         box.visibility = View.GONE
 
-        val v = AccountViews(svc, title, status, connect, disconnect, box, message, code, actions, openBtn, copyBtn)
-        return v
+        return AccountViews(svc, title, status, connect, disconnect, box, message, code, actions, openBtn, copyBtn)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
 
-        bg = pick("#F6F5F2", "#171715")
+        bg = pick("#F6F5F2", "#121211")
         fg = pick("#1C1B19", "#ECE9E1")
         muted = pick("#6B6860", "#9B978C")
         okColor = pick("#1B7A3D", "#5DC984")
         errColor = pick("#B3261E", "#FF8A80")
-        logBg = pick("#201F1C", "#0F0F0E")
+        panel = pick("#FFFFFF", "#1E1D1B")
+        accent = pick("#1F4FD8", "#7DA2FF")
+        accentFg = pick("#FFFFFF", "#10131C")
+        logBg = pick("#201F1C", "#0B0B0A")
         logFg = pick("#E8E5DC", "#D9D6CC")
+
+        settingsOpen = Store.traktAccess.isEmpty() || Store.simklAccess.isEmpty()
 
         scroll = ScrollView(this)
         scroll.setBackgroundColor(bg)
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setPadding(dp(20), dp(28), dp(20), dp(40))
+        root.setPadding(dp(18), dp(28), dp(18), dp(40))
         scroll.addView(root)
 
-        root.addView(text("Trakt to Simkl", 26f, fg, true))
-        root.addView(text("Copies your Trakt watch history to Simkl with the original dates and times.", 14f, muted, false))
+        root.addView(text("Trakt to Simkl", 28f, fg, true))
+        addTo(root, text("Copies your Trakt watch history to Simkl with the original dates and times. Read-only on Trakt: it never changes your Trakt account.", 14f, muted, false), 4)
 
-        root.addView(heading("API keys"))
+        // ---- Sync card (the main screen) ----
+        val syncCard = card()
+        syncBtn = Button(this)
+        syncBtn.isAllCaps = false
+        syncBtn.textSize = 18f
+        syncBtn.setTypeface(Typeface.DEFAULT_BOLD)
+        syncBtn.setTextColor(accentFg)
+        syncBtn.background = rounded(accent, 12)
+        syncBtn.setOnClickListener { onSync() }
+        syncCard.addView(syncBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56)))
+
+        dry = CheckBox(this)
+        dry.id = 7004
+        dry.text = "Preview only (change nothing)"
+        dry.setTextColor(fg)
+        dry.isChecked = true
+        dry.setOnCheckedChangeListener { _, _ -> render() }
+        addTo(syncCard, dry, 8)
+
+        hint = text("Connect Trakt and Simkl in Settings at the bottom to start.", 14f, errColor, false)
+        addTo(syncCard, hint, 4)
+
+        bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        bar.isIndeterminate = false
+        bar.max = 100
+        addTo(syncCard, bar, 8)
+        barText = text("", 13f, muted, false)
+        addTo(syncCard, barText, 2)
+
+        summary = text("", 14f, muted, false)
+        addTo(syncCard, summary, 8)
+        addTo(root, syncCard, 18)
+
+        // ---- Log ----
+        logView = text("Ready.", 12f, logFg, false)
+        logView.typeface = Typeface.MONOSPACE
+        logView.background = rounded(logBg, 12)
+        logView.setPadding(dp(12), dp(12), dp(12), dp(12))
+        logView.minHeight = dp(140)
+        logView.setTextIsSelectable(true)
+        addTo(root, logView, 14)
+
+        addTo(root, text("Keep the app open until the log says Done. If it is interrupted, the next sync carries on where it stopped.", 12f, muted, false), 8)
+
+        // ---- Settings (at the bottom): keys, accounts, options ----
+        settingsHeader = text("", 17f, fg, true)
+        settingsHeader.background = rounded(panel, 14)
+        settingsHeader.setPadding(dp(16), dp(16), dp(16), dp(16))
+        settingsHeader.setOnClickListener {
+            settingsOpen = !settingsOpen
+            render()
+        }
+        addTo(root, settingsHeader, 28)
+
+        settingsBody = card()
+
+        settingsBody.addView(sectionTitle("API keys"))
         etTraktId = edit("Trakt Client ID", false, 7001)
         etTraktSecret = edit("Trakt Client Secret (optional - leave empty if none)", true, 7002)
         etTraktRedirect = edit("Trakt redirect URI (optional)", false, 7006)
@@ -174,16 +273,16 @@ class MainActivity : Activity() {
         etTraktSecret.setText(Store.traktClientSecret)
         etTraktRedirect.setText(Store.traktRedirect)
         etSimklId.setText(Store.simklClientId)
-        root.addView(etTraktId)
-        root.addView(etTraktSecret)
-        root.addView(etTraktRedirect)
-        root.addView(etSimklId)
-        root.addView(button("Save keys") {
+        settingsBody.addView(etTraktId)
+        settingsBody.addView(etTraktSecret)
+        settingsBody.addView(etTraktRedirect)
+        settingsBody.addView(etSimklId)
+        settingsBody.addView(button("Save keys") {
             saveKeys()
             toast("Saved.")
         })
 
-        root.addView(heading("Accounts"))
+        settingsBody.addView(sectionTitle("Accounts"))
         trakt = accountBlock("trakt", "Trakt")
         simkl = accountBlock("simkl", "Simkl")
         for (a in listOf(trakt, simkl)) {
@@ -193,45 +292,32 @@ class MainActivity : Activity() {
             row.addView(a.status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(a.connect)
             row.addView(a.disconnect)
-            root.addView(row)
-            root.addView(a.box)
+            settingsBody.addView(row)
+            settingsBody.addView(a.box)
         }
 
-        root.addView(heading("Sync"))
-        root.addView(text("Read-only on Trakt: this app can only read your watch history. It never adds, edits or deletes anything on your Trakt account.", 13f, muted, false))
-        dry = CheckBox(this)
-        dry.id = 7004
-        dry.text = "Preview only (change nothing)"
-        dry.setTextColor(fg)
-        dry.isChecked = true
-        dry.setOnCheckedChangeListener { _, _ -> render() }
-        root.addView(dry)
-
+        settingsBody.addView(sectionTitle("Options"))
         anime = CheckBox(this)
         anime.id = 7005
         anime.text = "Anime: use TVDB season numbers"
         anime.setTextColor(fg)
         anime.isChecked = Store.useTvdbAnime
         anime.setOnCheckedChangeListener { _, checked -> Store.useTvdbAnime = checked }
-        root.addView(anime)
-
-        syncBtn = button("Preview sync") { onSync() }
-        root.addView(syncBtn)
-        summary = text("", 14f, muted, false)
-        summary.setPadding(0, dp(8), 0, dp(8))
-        root.addView(summary)
-
-        logView = text("Ready.", 12f, logFg, false)
-        logView.typeface = Typeface.MONOSPACE
-        logView.setBackgroundColor(logBg)
-        logView.setPadding(dp(12), dp(12), dp(12), dp(12))
-        logView.minHeight = dp(140)
-        logView.setTextIsSelectable(true)
-        root.addView(logView)
-
+        settingsBody.addView(anime)
+        recheckBtn = button("Re-read full Trakt history") { onRecheck() }
+        settingsBody.addView(recheckBtn)
+        retryBtn = button("Retry unmatched plays") { onRetryUnmatched() }
+        settingsBody.addView(retryBtn)
         resetBtn = button("Forget what was synced") { onReset() }
-        root.addView(resetBtn)
-        root.addView(text("Keep the app open until it says Done. If it is interrupted, the next sync carries on where it stopped.", 12f, muted, false))
+        settingsBody.addView(resetBtn)
+        settingsBody.addView(
+            text(
+                "Sync cache: the first sync reads your whole Trakt history and remembers it. Later syncs only ask Trakt for plays since the last sync. " +
+                    "Simkl limits: 1 write per second, and free accounts get 500 requests a day (about 1 request per 300 plays).",
+                12f, muted, false
+            )
+        )
+        addTo(root, settingsBody, 8)
 
         setContentView(scroll)
         render()
@@ -260,6 +346,14 @@ class MainActivity : Activity() {
 
     private fun account(svc: String): AccountViews = if (svc == "trakt") trakt else simkl
 
+    private fun confirm(message: String, yes: String, action: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setMessage(message)
+            .setPositiveButton(yes) { _, _ -> action() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun onConnect(svc: String) {
         saveKeys()
         val err = Auth.start(svc)
@@ -267,11 +361,7 @@ class MainActivity : Activity() {
     }
 
     private fun onDisconnect(svc: String) {
-        AlertDialog.Builder(this)
-            .setMessage("Disconnect " + account(svc).title + "?")
-            .setPositiveButton("Disconnect") { _, _ -> Auth.disconnect(svc) }
-            .setNegativeButton("Cancel", null)
-            .show()
+        confirm("Disconnect " + account(svc).title + "?", "Disconnect") { Auth.disconnect(svc) }
     }
 
     private fun onOpenLink(svc: String) {
@@ -292,16 +382,11 @@ class MainActivity : Activity() {
     }
 
     private fun onSync() {
-        val preview = dry.isChecked
-        if (preview) {
+        if (dry.isChecked) {
             startSync(true)
             return
         }
-        AlertDialog.Builder(this)
-            .setMessage("Send your Trakt history to Simkl now?")
-            .setPositiveButton("Sync") { _, _ -> startSync(false) }
-            .setNegativeButton("Cancel", null)
-            .show()
+        confirm("Send your Trakt history to Simkl now?", "Sync") { startSync(false) }
     }
 
     private fun startSync(preview: Boolean) {
@@ -310,15 +395,28 @@ class MainActivity : Activity() {
         render()
     }
 
+    private fun onRecheck() {
+        confirm("Next sync will read your full Trakt history again (plays already sent are skipped).", "OK") {
+            Store.resetCursor()
+            render()
+        }
+    }
+
+    private fun onRetryUnmatched() {
+        confirm("Try the plays Simkl could not match again on the next sync? This re-reads your full Trakt history.", "Retry") {
+            Store.clearUnmatched()
+            render()
+        }
+    }
+
     private fun onReset() {
-        AlertDialog.Builder(this)
-            .setMessage("Forget which plays were already synced? The next sync sends everything again; Simkl skips plays it already has.")
-            .setPositiveButton("Forget") { _, _ ->
-                Store.forgetSynced()
-                render()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        confirm(
+            "Forget which plays were already synced? The next sync sends everything again; Simkl skips plays it already has.",
+            "Forget"
+        ) {
+            Store.forgetSynced()
+            render()
+        }
     }
 
     private fun render() {
@@ -328,9 +426,24 @@ class MainActivity : Activity() {
         renderAccount(simkl, simklOn)
 
         val running = SyncEngine.running
-        syncBtn.isEnabled = !running && traktOn && simklOn
+        val ready = traktOn && simklOn
+        syncBtn.isEnabled = !running && ready
+        syncBtn.alpha = if (syncBtn.isEnabled) 1f else 0.45f
         syncBtn.text = if (running) "Working..." else if (dry.isChecked) "Preview sync" else "Sync now"
-        resetBtn.isEnabled = !running
+        hint.visibility = if (ready) View.GONE else View.VISIBLE
+
+        val total = SyncEngine.progressTotal
+        if (running && total > 0) {
+            bar.visibility = View.VISIBLE
+            barText.visibility = View.VISIBLE
+            bar.max = total
+            bar.progress = SyncEngine.progressDone
+            barText.text = "Batch " + SyncEngine.progressDone + " of " + total
+        } else {
+            bar.visibility = View.GONE
+            barText.visibility = View.GONE
+        }
+
         if (running) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
@@ -341,7 +454,7 @@ class MainActivity : Activity() {
             "Never synced yet."
         } else {
             "Last sync " + Store.lastSync + ": " + Store.lastMovies + " movies, " + Store.lastEpisodes +
-                " episodes added. " + Store.syncedCount + " plays tracked."
+                " episodes added. " + Store.syncedCount + " plays remembered."
         }
 
         val t = SyncEngine.text()
@@ -349,6 +462,13 @@ class MainActivity : Activity() {
             logView.text = t
             if (running) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
         }
+
+        settingsHeader.text = if (settingsOpen) "Settings   \u25B4" else "Settings   \u25BE"
+        settingsBody.visibility = if (settingsOpen) View.VISIBLE else View.GONE
+        recheckBtn.isEnabled = !running
+        resetBtn.isEnabled = !running
+        retryBtn.text = "Retry unmatched plays (" + Store.unmatchedCount + ")"
+        retryBtn.isEnabled = !running && Store.unmatchedCount > 0L
     }
 
     private fun renderAccount(a: AccountViews, connected: Boolean) {

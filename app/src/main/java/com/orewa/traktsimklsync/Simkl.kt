@@ -1,10 +1,19 @@
 package com.orewa.traktsimklsync
 
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Simkl AUTH V2: device-code login, 7-day access token, refresh token. */
 object Simkl {
     const val BASE = "https://api.simkl.com"
+
+    /** Simkl allows 1 write (POST) per second; going over triggers a throttling block. */
+    private const val MIN_POST_GAP_MS = 1100L
+    private val postLock = Any()
+    private var lastPostMs = 0L
+
+    /** Write requests sent in the current sync. */
+    val posts = AtomicInteger(0)
 
     fun saveTokens(o: JSONObject) {
         Store.simklAccess = o.getString("access_token")
@@ -41,8 +50,25 @@ object Simkl {
             val token = ensureToken(attempt == 1)
             val url = BASE + "/sync/history?client_id=" + Net.enc(Store.simklClientId) +
                 "&app-name=" + Net.APP_NAME + "&app-version=" + Net.APP_VERSION
+            synchronized(postLock) {
+                val gap = MIN_POST_GAP_MS - (System.currentTimeMillis() - lastPostMs)
+                if (gap > 0L) Thread.sleep(gap)
+                lastPostMs = System.currentTimeMillis()
+            }
+            posts.incrementAndGet()
             val r = Net.call("POST", url, mapOf("Authorization" to "Bearer $token"), json = body)
             if (r.status == 401 && attempt == 0) continue
+            if (r.status == 429 && r.body.contains("limit_exceeded")) {
+                val secs = r.header("retry-after")?.toLongOrNull()
+                val when0 = if (secs != null) " Try again in about ${(secs + 1799L) / 3600L} hour(s)." else ""
+                throw SyncError(
+                    "Simkl's daily request limit is used up (free accounts get 500 requests a day; it resets at " +
+                        "midnight US Eastern). Your progress is saved.$when0"
+                )
+            }
+            if (r.status == 412) {
+                throw SyncError("Simkl refused the request (412): the Client ID is wrong, or writes are temporarily throttled. Wait a few minutes and try again.")
+            }
             return r
         }
         throw SyncError("Simkl rejected the login. Tap 'Connect Simkl' again.")
