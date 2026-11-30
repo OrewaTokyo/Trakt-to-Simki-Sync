@@ -83,7 +83,12 @@ object Auth {
             val o = p.obj()
             if (p.status == 200 && o != null && o.has("access_token")) {
                 Trakt.saveTokens(o)
-                set("trakt", gen, AuthState("done", "Trakt connected."))
+                val note = try {
+                    AccountCheck.trakt()
+                } catch (e: Exception) {
+                    ""
+                }
+                set("trakt", gen, AuthState("done", "Trakt connected.$note"))
                 return
             }
             if (p.status == 400) continue
@@ -154,7 +159,12 @@ object Auth {
                         AuthState("error", "Connected, but Simkl only granted '$scope'. Writing history needs media:write. Connect again.")
                     )
                 } else {
-                    set("simkl", gen, AuthState("done", "Simkl connected."))
+                    val note = try {
+                        AccountCheck.simkl()
+                    } catch (e: Exception) {
+                        ""
+                    }
+                    set("simkl", gen, AuthState("done", "Simkl connected.$note"))
                 }
                 return
             }
@@ -169,5 +179,37 @@ object Auth {
             return
         }
         set("simkl", gen, AuthState("error", "The code expired. Tap Connect again."))
+    }
+}
+
+/**
+ * Remembers which Trakt / Simkl account the saved sync memory belongs to. Connecting a different account
+ * resets that memory, so plays are never skipped just because another account already had them.
+ */
+object AccountCheck {
+    /** Returns a short note for the screen ("" when Trakt doesn't tell us who is signed in). */
+    fun trakt(): String {
+        val name = Trakt.accountName()
+        if (name.isEmpty()) return ""
+        val old = Store.traktAccountId
+        Store.traktAccountId = name
+        if (old.isNotEmpty() && old != name) {
+            Store.forgetSynced()
+            return " A different account ($name) was detected, so the sync memory was reset."
+        }
+        return " Signed in as $name."
+    }
+
+    fun simkl(): String {
+        val info = Simkl.accountInfo() ?: return ""
+        val old = Store.simklAccountId
+        Store.simklAccountId = info.first
+        Store.simklPlan = info.second
+        if (old.isNotEmpty() && old != info.first) {
+            Store.forgetSynced()
+            return " A different account was detected, so the sync memory was reset."
+        }
+        val plan = if (info.second.isEmpty()) "unknown" else info.second
+        return " Plan: $plan (${Simkl.dailyQuota(info.second)} requests a day)."
     }
 }

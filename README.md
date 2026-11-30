@@ -36,8 +36,9 @@ A debug-signed and a release-signed build can't update each other - uninstall fi
 The app never writes to your Trakt account. Every network request passes one check
 (`Guard` in `Net.kt`) before it is sent:
 
-- `api.trakt.tv`: only `GET /sync/history` and `GET /sync/last_activities` (reading). Anything else is blocked.
+- `api.trakt.tv`: only `GET /sync/history`, `GET /sync/last_activities` and `GET /users/settings` (reading). Anything else is blocked.
 - `auth.trakt.tv`: only the sign-in calls (device code, device token, renew login).
+- Simkl, and your own Discord webhook (`POST /api/webhooks/...` only), are the only other places it may talk to.
 - Any other Trakt address, any non-https address and any unknown host is blocked.
 
 The sync log ends with a line like "Trakt: 3 read request(s), 0 changes made".
@@ -62,6 +63,19 @@ in your Trakt account's connected apps.
 - Titles Simkl can't match are listed in the log and retried on the next sync.
 - Keep the app open until the log says Done. If interrupted, the next sync carries on.
 
+## Features
+
+- **Stop button and background sync.** A real sync runs as a foreground service with a progress notification
+  and a Stop button, so it keeps going if you leave the app or the screen turns off.
+- **Auto-sync about once a day** (Settings). Runs only after your first full sync. It makes one cheap Trakt check
+  and only contacts Simkl when Trakt has new plays. It posts a notification only when something was added or it failed.
+- **Discord report.** Paste a webhook URL in Settings and every sync (manual or auto, including failures) posts a short
+  embed: what was added, plays read, requests used, Simkl requests left, and titles Simkl couldn't match.
+  Mentions are disabled. "Send test" checks the webhook. Untick "Also report when nothing is new" to skip empty syncs.
+- **Unmatched titles** list (Settings) with Copy / Share, and **Copy log / Share log** buttons under the log.
+- **Encrypted storage.** Login tokens, the Trakt client secret and the webhook URL are encrypted with the Android Keystore.
+- **Account-switch safety.** If you connect a different Trakt or Simkl account, the sync memory is reset automatically.
+
 ## API usage (follows the official Trakt and Simkl guidance)
 
 - **Trakt:** reads are gated by `/sync/last_activities` and then limited with `start_at`. Pagination
@@ -79,6 +93,6 @@ in your Trakt account's connected apps.
 
 ## Privacy
 
-Keys, login tokens and sync state stay in the app's private storage on your phone
-(no cloud backup). **Do not put your Trakt/Simkl keys in GitHub secrets or in the code:**
+Keys, login tokens, the webhook and sync state stay in the app's private storage on your phone
+(secrets encrypted, no cloud backup). **Do not put your Trakt/Simkl keys in GitHub secrets or in the code:**
 this repo is public and the APK artifact can be downloaded by anyone.

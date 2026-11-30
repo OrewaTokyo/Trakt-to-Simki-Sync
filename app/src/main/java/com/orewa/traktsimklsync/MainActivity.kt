@@ -1,5 +1,6 @@
 package com.orewa.traktsimklsync
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
@@ -7,11 +8,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -60,9 +63,25 @@ class MainActivity : Activity() {
     private var logFg = 0
 
     private var settingsOpen = false
+    private var startingUntil = 0L
+    private var renderPending = false
+
+    /** Redraws at most every 250 ms, so a busy sync log does not make the screen lag. */
+    private val refresh: () -> Unit = {
+        ui.post {
+            if (!renderPending) {
+                renderPending = true
+                ui.postDelayed({
+                    renderPending = false
+                    render()
+                }, 250L)
+            }
+        }
+    }
 
     private lateinit var scroll: ScrollView
     private lateinit var syncBtn: Button
+    private lateinit var stopBtn: Button
     private lateinit var dry: CheckBox
     private lateinit var hint: TextView
     private lateinit var bar: ProgressBar
@@ -75,11 +94,15 @@ class MainActivity : Activity() {
     private lateinit var etTraktSecret: EditText
     private lateinit var etTraktRedirect: EditText
     private lateinit var etSimklId: EditText
+    private lateinit var etDiscord: EditText
     private lateinit var trakt: AccountViews
     private lateinit var simkl: AccountViews
     private lateinit var anime: CheckBox
+    private lateinit var autoCb: CheckBox
+    private lateinit var idleCb: CheckBox
     private lateinit var recheckBtn: Button
     private lateinit var retryBtn: Button
+    private lateinit var unmatchedBtn: Button
     private lateinit var resetBtn: Button
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
@@ -184,6 +207,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
+        AutoSync.apply(this)
 
         bg = pick("#F6F5F2", "#121211")
         fg = pick("#1C1B19", "#ECE9E1")
@@ -219,6 +243,9 @@ class MainActivity : Activity() {
         syncBtn.setOnClickListener { onSync() }
         syncCard.addView(syncBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56)))
 
+        stopBtn = button("Stop sync") { SyncEngine.cancel() }
+        addTo(syncCard, stopBtn, 8)
+
         dry = CheckBox(this)
         dry.id = 7004
         dry.text = "Preview only (change nothing)"
@@ -250,9 +277,15 @@ class MainActivity : Activity() {
         logView.setTextIsSelectable(true)
         addTo(root, logView, 14)
 
-        addTo(root, text("Keep the app open until the log says Done. If it is interrupted, the next sync carries on where it stopped.", 12f, muted, false), 8)
+        val logRow = LinearLayout(this)
+        logRow.orientation = LinearLayout.HORIZONTAL
+        logRow.addView(button("Copy log") { copyLog() }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        logRow.addView(button("Share log") { shareLog() }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        addTo(root, logRow, 4)
 
-        // ---- Settings (at the bottom): keys, accounts, options ----
+        addTo(root, text("A real sync keeps running if you leave the app (you will see a notification with a Stop button). If it is interrupted, the next sync carries on where it stopped.", 12f, muted, false), 8)
+
+        // ---- Settings (at the bottom): keys, accounts, options, Discord ----
         settingsHeader = text("", 17f, fg, true)
         settingsHeader.background = rounded(panel, 14)
         settingsHeader.setPadding(dp(16), dp(16), dp(16), dp(16))
@@ -304,16 +337,53 @@ class MainActivity : Activity() {
         anime.isChecked = Store.useTvdbAnime
         anime.setOnCheckedChangeListener { _, checked -> Store.useTvdbAnime = checked }
         settingsBody.addView(anime)
-        recheckBtn = button("Re-read full Trakt history") { onRecheck() }
-        settingsBody.addView(recheckBtn)
+
+        autoCb = CheckBox(this)
+        autoCb.id = 7008
+        autoCb.text = "Auto-sync about once a day (after your first sync)"
+        autoCb.setTextColor(fg)
+        autoCb.isChecked = Store.autoSync
+        autoCb.setOnCheckedChangeListener { _, checked ->
+            Store.autoSync = checked
+            AutoSync.apply(this)
+            if (checked) askNotifications()
+        }
+        settingsBody.addView(autoCb)
+
+        unmatchedBtn = button("Unmatched titles") { showUnmatched() }
+        settingsBody.addView(unmatchedBtn)
         retryBtn = button("Retry unmatched plays") { onRetryUnmatched() }
         settingsBody.addView(retryBtn)
+        recheckBtn = button("Re-read full Trakt history") { onRecheck() }
+        settingsBody.addView(recheckBtn)
         resetBtn = button("Forget what was synced") { onReset() }
         settingsBody.addView(resetBtn)
+
+        settingsBody.addView(sectionTitle("Discord report"))
+        settingsBody.addView(
+            text("Paste a Discord webhook URL (channel settings > Integrations > Webhooks) to get a report after every sync.", 12f, muted, false)
+        )
+        etDiscord = edit("Discord webhook URL", true, 7007)
+        etDiscord.setText(Store.discordWebhook)
+        settingsBody.addView(etDiscord)
+        val discordRow = LinearLayout(this)
+        discordRow.orientation = LinearLayout.HORIZONTAL
+        discordRow.addView(button("Save webhook") { saveWebhook() }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        discordRow.addView(button("Send test") { sendTestReport() }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        settingsBody.addView(discordRow)
+        idleCb = CheckBox(this)
+        idleCb.id = 7009
+        idleCb.text = "Also report when nothing is new"
+        idleCb.setTextColor(fg)
+        idleCb.isChecked = Store.discordOnIdle
+        idleCb.setOnCheckedChangeListener { _, checked -> Store.discordOnIdle = checked }
+        settingsBody.addView(idleCb)
+
         settingsBody.addView(
             text(
                 "Sync cache: the first sync reads your whole Trakt history and remembers it. Later syncs only ask Trakt for plays since the last sync. " +
-                    "Simkl limits: 1 write per second, and free accounts get 500 requests a day (about 1 request per 300 plays).",
+                    "Simkl limits: 1 write per second, and free accounts get 500 requests a day (about 1 request per 300 plays). " +
+                    "Keys, tokens and the webhook are stored encrypted on this phone.",
                 12f, muted, false
             )
         )
@@ -325,16 +395,15 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        val refresh: () -> Unit = { ui.post { render() } }
         Auth.onChange = refresh
-        SyncEngine.onChange = refresh
+        SyncEngine.addListener(refresh)
         render()
     }
 
     override fun onPause() {
         super.onPause()
         Auth.onChange = null
-        SyncEngine.onChange = null
+        SyncEngine.removeListener(refresh)
     }
 
     private fun saveKeys() {
@@ -344,6 +413,32 @@ class MainActivity : Activity() {
         Store.simklClientId = etSimklId.text.toString().trim()
     }
 
+    /** Returns false (and saves nothing) if the text is not a Discord webhook URL. Empty turns reports off. */
+    private fun saveWebhook(): Boolean {
+        val v = etDiscord.text.toString().trim()
+        if (v.isNotEmpty() && !Discord.isValid(v)) {
+            toast("That is not a Discord webhook URL. It should look like https://discord.com/api/webhooks/123/abc")
+            return false
+        }
+        Store.discordWebhook = v
+        toast(if (v.isEmpty()) "Discord reports are off." else "Webhook saved.")
+        return true
+    }
+
+    private fun sendTestReport() {
+        if (!saveWebhook()) return
+        if (!Discord.configured()) {
+            toast("Paste a webhook URL first.")
+            return
+        }
+        Thread {
+            val err = Discord.sendTest()
+            runOnUiThread {
+                toast(if (err == null) "Test message sent." else "Could not send: $err")
+            }
+        }.start()
+    }
+
     private fun account(svc: String): AccountViews = if (svc == "trakt") trakt else simkl
 
     private fun confirm(message: String, yes: String, action: () -> Unit) {
@@ -351,6 +446,62 @@ class MainActivity : Activity() {
             .setMessage(message)
             .setPositiveButton(yes) { _, _ -> action() }
             .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun askNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 71)
+        }
+    }
+
+    private fun copyText(label: String, body: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, body))
+        toast("Copied.")
+    }
+
+    private fun shareText(subject: String, body: String) {
+        val i = Intent(Intent.ACTION_SEND)
+        i.type = "text/plain"
+        i.putExtra(Intent.EXTRA_SUBJECT, subject)
+        i.putExtra(Intent.EXTRA_TEXT, body)
+        try {
+            startActivity(Intent.createChooser(i, "Share"))
+        } catch (e: ActivityNotFoundException) {
+            toast("Nothing to share with.")
+        }
+    }
+
+    private fun copyLog() {
+        val t = SyncEngine.text()
+        if (t.isEmpty()) toast("The log is empty.") else copyText("Sync log", t)
+    }
+
+    private fun shareLog() {
+        val t = SyncEngine.text()
+        if (t.isEmpty()) toast("The log is empty.") else shareText("Trakt to Simkl sync log", t)
+    }
+
+    private fun showUnmatched() {
+        val m = Store.loadUnmatchedTitles()
+        if (m.isEmpty()) {
+            toast("No unmatched titles.")
+            return
+        }
+        val sb = StringBuilder()
+        for (e in m.entries.sortedByDescending { it.value }) {
+            sb.append("\u2022 ").append(e.key).append(" - ").append(e.value).append(" plays\n")
+        }
+        val body = sb.toString().trim()
+        AlertDialog.Builder(this)
+            .setTitle("Simkl could not match")
+            .setMessage(body)
+            .setPositiveButton("Share") { _, _ -> shareText("Unmatched titles", body) }
+            .setNeutralButton("Copy") { _, _ -> copyText("Unmatched titles", body) }
+            .setNegativeButton("Close", null)
             .show()
     }
 
@@ -375,10 +526,7 @@ class MainActivity : Activity() {
     }
 
     private fun onCopyCode(svc: String) {
-        val code = account(svc).code.text.toString()
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("code", code))
-        toast("Code copied.")
+        copyText("code", account(svc).code.text.toString())
     }
 
     private fun onSync() {
@@ -391,7 +539,14 @@ class MainActivity : Activity() {
 
     private fun startSync(preview: Boolean) {
         saveKeys()
-        SyncEngine.start(preview)
+        if (preview) {
+            SyncEngine.start(true, "Preview")
+        } else {
+            askNotifications()
+            startingUntil = System.currentTimeMillis() + 4000L
+            SyncService.start(this, false)
+            ui.postDelayed({ render() }, 4200L)
+        }
         render()
     }
 
@@ -426,10 +581,12 @@ class MainActivity : Activity() {
         renderAccount(simkl, simklOn)
 
         val running = SyncEngine.running
+        val starting = !running && System.currentTimeMillis() < startingUntil
         val ready = traktOn && simklOn
-        syncBtn.isEnabled = !running && ready
+        syncBtn.isEnabled = !running && !starting && ready
         syncBtn.alpha = if (syncBtn.isEnabled) 1f else 0.45f
-        syncBtn.text = if (running) "Working..." else if (dry.isChecked) "Preview sync" else "Sync now"
+        syncBtn.text = if (running || starting) "Working..." else if (dry.isChecked) "Preview sync" else "Sync now"
+        stopBtn.visibility = if (running) View.VISIBLE else View.GONE
         hint.visibility = if (ready) View.GONE else View.VISIBLE
 
         val total = SyncEngine.progressTotal
@@ -469,6 +626,8 @@ class MainActivity : Activity() {
         resetBtn.isEnabled = !running
         retryBtn.text = "Retry unmatched plays (" + Store.unmatchedCount + ")"
         retryBtn.isEnabled = !running && Store.unmatchedCount > 0L
+        unmatchedBtn.text = "Unmatched titles (" + Store.unmatchedTitleCount + ")"
+        unmatchedBtn.isEnabled = Store.unmatchedTitleCount > 0L
     }
 
     private fun renderAccount(a: AccountViews, connected: Boolean) {

@@ -16,11 +16,8 @@ object Simkl {
     val posts = AtomicInteger(0)
 
     fun saveTokens(o: JSONObject) {
-        Store.simklAccess = o.getString("access_token")
-        if (!o.isNull("refresh_token")) {
-            Store.simklRefresh = o.getString("refresh_token")
-        }
-        Store.simklExpires = nowSec() + o.optLong("expires_in", 604800L)
+        val refresh = if (o.isNull("refresh_token")) Store.simklRefresh else o.getString("refresh_token")
+        Store.setSimklTokens(o.getString("access_token"), refresh, nowSec() + o.optLong("expires_in", 604800L))
     }
 
     fun ensureToken(force: Boolean = false): String = synchronized(Store.tokenLock) {
@@ -45,16 +42,45 @@ object Simkl {
         Store.simklAccess
     }
 
+    /** Daily request allowance per user, by Simkl plan (AUTH V2). */
+    fun dailyQuota(plan: String): Int {
+        return when (plan) {
+            "vip" -> 10000
+            "pro" -> 1000
+            else -> 500
+        }
+    }
+
+    private fun pace() {
+        synchronized(postLock) {
+            val gap = MIN_POST_GAP_MS - (System.currentTimeMillis() - lastPostMs)
+            if (gap > 0L) Thread.sleep(gap)
+            lastPostMs = System.currentTimeMillis()
+        }
+    }
+
+    /** (account id, plan) of the connected Simkl account, or null if Simkl doesn't say. */
+    fun accountInfo(): Pair<String, String>? {
+        val token = ensureToken()
+        val url = BASE + "/users/settings?client_id=" + Net.enc(Store.simklClientId) +
+            "&app-name=" + Net.APP_NAME + "&app-version=" + Net.APP_VERSION
+        pace()
+        posts.incrementAndGet()
+        val r = Net.call("POST", url, mapOf("Authorization" to "Bearer $token"), json = JSONObject())
+        val o = r.obj()
+        if (r.status != 200 || o == null) return null
+        val acc = o.optJSONObject("account") ?: return null
+        val id = jstr(acc, "id") ?: return null
+        return Pair(id, jstr(acc, "type") ?: "")
+    }
+
     fun postHistory(body: JSONObject): Resp {
         for (attempt in 0..1) {
             val token = ensureToken(attempt == 1)
             val url = BASE + "/sync/history?client_id=" + Net.enc(Store.simklClientId) +
                 "&app-name=" + Net.APP_NAME + "&app-version=" + Net.APP_VERSION
-            synchronized(postLock) {
-                val gap = MIN_POST_GAP_MS - (System.currentTimeMillis() - lastPostMs)
-                if (gap > 0L) Thread.sleep(gap)
-                lastPostMs = System.currentTimeMillis()
-            }
+            SyncEngine.checkStop()
+            pace()
             posts.incrementAndGet()
             val r = Net.call("POST", url, mapOf("Authorization" to "Bearer $token"), json = body)
             if (r.status == 401 && attempt == 0) continue

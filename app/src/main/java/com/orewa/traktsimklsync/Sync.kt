@@ -56,8 +56,15 @@ class Batch(
     val skipped: Int,
     val movies: Int,
     val episodes: Int,
-    val samples: List<String>
+    val samples: List<String>,
+    /** item key -> "Title (year)", for the unmatched list */
+    val titles: Map<String, String>
 )
+
+fun labelOf(title: String?, year: Int): String {
+    val t = if (title.isNullOrEmpty()) "Unknown title" else title
+    return if (year > 0) "$t ($year)" else t
+}
 
 fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean): Batch {
     val movies = LinkedHashMap<String, MovieRec>()
@@ -111,6 +118,7 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean): Batch {
     val index = HashMap<String, String>()
     val histByKey = HashMap<String, List<Long>>()
     val samples = ArrayList<String>()
+    val titles = HashMap<String, String>()
     var episodeTotal = 0
 
     val movieArr = JSONArray()
@@ -122,6 +130,7 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean): Batch {
         if (r.year > 0) o.put("year", r.year)
         movieArr.put(o)
         histByKey[key] = r.hist
+        titles[key] = labelOf(r.title, r.year)
         for ((k, v) in r.ids) index["movie|$k|$v"] = key
         if (samples.size < 3) samples.add("${r.watchedAt}  ${r.title} (${r.year})")
     }
@@ -160,6 +169,7 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean): Batch {
         if (tvdbAnime) o.put("use_tvdb_anime_seasons", true)
         showArr.put(o)
         histByKey[key] = r.hist
+        titles[key] = labelOf(r.title, r.year)
         for ((k, v) in r.ids) index["show|$k|$v"] = key
         if (samples.size < 6 && bySeason.isNotEmpty()) {
             val firstSeason = bySeason.firstKey()
@@ -172,7 +182,7 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean): Batch {
     val payload = JSONObject()
     if (movieArr.length() > 0) payload.put("movies", movieArr)
     if (showArr.length() > 0) payload.put("shows", showArr)
-    return Batch(payload, index, histByKey, skipped, movies.size, episodeTotal, samples)
+    return Batch(payload, index, histByKey, skipped, movies.size, episodeTotal, samples, titles)
 }
 
 class Failed(val keys: Set<String>, val notes: List<String>, val unmatched: Int)
@@ -218,13 +228,30 @@ fun shiftDays(ts: String, days: Int): String {
     }
 }
 
+/** What a finished sync reports to the service / job / screen. */
+class SyncResult(
+    val ok: Boolean,
+    val message: String,
+    val movies: Int,
+    val episodes: Int,
+    val read: Int = 0,
+    val toSend: Int = 0,
+    val unmatched: List<Pair<String, Int>> = emptyList(),
+    val simklLeft: Int? = null,
+    val nothingNew: Boolean = false
+)
+
 object SyncEngine {
     private val lock = Any()
     private val lines = ArrayList<String>()
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
     @Volatile
     var running: Boolean = false
         private set
+
+    @Volatile
+    private var cancelRequested: Boolean = false
 
     @Volatile
     var progressDone: Int = 0
@@ -232,8 +259,17 @@ object SyncEngine {
     @Volatile
     var progressTotal: Int = 0
 
-    @Volatile
-    var onChange: (() -> Unit)? = null
+    fun addListener(l: () -> Unit) {
+        if (!listeners.contains(l)) listeners.add(l)
+    }
+
+    fun removeListener(l: () -> Unit) {
+        listeners.remove(l)
+    }
+
+    private fun notifyChange() {
+        for (l in listeners) l()
+    }
 
     fun log(msg: String) {
         val t = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
@@ -241,29 +277,75 @@ object SyncEngine {
             lines.add("$t  $msg")
             while (lines.size > 400) lines.removeAt(0)
         }
-        onChange?.invoke()
+        notifyChange()
     }
 
     fun text(): String = synchronized(lock) { lines.joinToString("\n") }
 
-    /** False if a sync is already running. */
-    fun start(dryRun: Boolean): Boolean {
+    fun lastLine(): String = synchronized(lock) { if (lines.isEmpty()) "" else lines[lines.size - 1] }
+
+    /** Asks the running sync to stop at the next safe point. Progress made so far is already saved. */
+    fun cancel() {
+        if (running && !cancelRequested) {
+            cancelRequested = true
+            log("Stopping... (finishing the current step)")
+        }
+    }
+
+    /** Called between steps; throws when a stop was requested. */
+    fun checkStop() {
+        if (cancelRequested) throw StopRequested()
+    }
+
+    /** Sends the Discord report (if a webhook is set). Never throws; a failed report only adds a log line. */
+    private fun reportToDiscord(source: String, r: SyncResult, startedMs: Long) {
+        try {
+            if (!Discord.configured()) return
+            if (r.nothingNew && !Store.discordOnIdle) return
+            val secs = (System.currentTimeMillis() - startedMs) / 1000L
+            val embed = Discord.reportEmbed(source, r, secs, Guard.traktReads.get(), Simkl.posts.get())
+            val err = Discord.post(embed)
+            if (err == null) log("Discord report sent.") else log("Discord report failed: $err")
+        } catch (e: Exception) {
+            log("Discord report failed: " + (e.message ?: e.toString()))
+        }
+    }
+
+    /**
+     * False if a sync is already running. [source] ("Manual" / "Auto-sync") is shown in the Discord report.
+     * [onDone] is called on the sync thread when it ends.
+     */
+    fun start(dryRun: Boolean, source: String = "Manual", onDone: ((SyncResult) -> Unit)? = null): Boolean {
         synchronized(lock) {
             if (running) return false
             running = true
+            cancelRequested = false
             lines.clear()
         }
         Thread {
+            val startedMs = System.currentTimeMillis()
+            var result = SyncResult(false, "Failed", 0, 0)
             try {
-                doSync(dryRun)
-            } catch (e: SyncError) {
-                log("ERROR: " + (e.message ?: "unknown"))
-            } catch (e: Exception) {
-                log("ERROR: $e")
+                try {
+                    result = doSync(dryRun)
+                } catch (e: StopRequested) {
+                    log("Stopped. Progress is saved; tap Sync to continue where it left off.")
+                    result = SyncResult(false, "Stopped. Progress is saved.", 0, 0)
+                } catch (e: SyncError) {
+                    val m = e.message ?: "Unknown error"
+                    log("ERROR: $m")
+                    result = SyncResult(false, m, 0, 0)
+                } catch (e: Exception) {
+                    log("ERROR: $e")
+                    result = SyncResult(false, e.toString(), 0, 0)
+                }
+                if (!dryRun) reportToDiscord(source, result, startedMs)
             } finally {
                 running = false
-                onChange?.invoke()
+                cancelRequested = false
+                notifyChange()
             }
+            if (onDone != null) onDone(result)
         }.start()
         return true
     }
@@ -284,7 +366,7 @@ object SyncEngine {
         )
     }
 
-    private fun doSync(dryRun: Boolean) {
+    private fun doSync(dryRun: Boolean): SyncResult {
         if (Store.traktClientId.isEmpty() || Store.simklClientId.isEmpty()) {
             throw SyncError("Fill in and save the Trakt and Simkl Client IDs first (Settings, at the bottom).")
         }
@@ -292,14 +374,41 @@ object SyncEngine {
         Simkl.posts.set(0)
         progressDone = 0
         progressTotal = 0
-        val synced = Store.loadSynced()
-        val unmatched = Store.loadUnmatched()
         log("Trakt is read-only here: this app can only read your watch history.")
 
+        // Learn which accounts these are (once), so switching accounts later resets the sync memory.
+        if (!dryRun) {
+            if (Store.traktAccountId.isEmpty()) {
+                try {
+                    AccountCheck.trakt()
+                } catch (e: Exception) {
+                    // not essential
+                }
+            }
+            if (Store.simklAccountId.isEmpty()) {
+                try {
+                    AccountCheck.simkl()
+                } catch (e: Exception) {
+                    // not essential
+                }
+            }
+        }
+        if (Store.simklPlan.isNotEmpty()) {
+            log("Simkl plan: ${Store.simklPlan} (${Simkl.dailyQuota(Store.simklPlan)} requests a day).")
+        }
+
+        val synced = Store.loadSynced()
+        val unmatched = Store.loadUnmatched()
+        val titles = Store.loadUnmatchedTitles()
+
         // Step 1: one small read that tells us whether anything changed since the last complete sync.
+        checkStop()
         val savedStamp = Store.traktHistoryStamp
         val cursor = Store.traktCursor
         val stamp = Trakt.historyStamp()
+        if (stamp.isEmpty()) {
+            log("Trakt gave no 'last watched' marker, so the quick check is off (the date cache still works).")
+        }
         if (cursor.isNotEmpty() && stamp.isNotEmpty() && stamp == savedStamp) {
             log("Nothing new on Trakt since your last sync (checked with 1 request).")
             if (!dryRun) {
@@ -308,11 +417,11 @@ object SyncEngine {
                 Store.lastEpisodes = 0L
             }
             logRequests()
-            return
+            return SyncResult(true, "Nothing new on Trakt since the last sync.", 0, 0, nothingNew = true)
         }
 
         // Step 2: first sync reads everything once; later syncs read only plays since the cache marker.
-        var incremental = cursor.isNotEmpty()
+        val incremental = cursor.isNotEmpty()
         var entries: List<JSONObject>
         if (incremental) {
             val since = shiftDays(cursor, -1)
@@ -327,7 +436,6 @@ object SyncEngine {
             log("Trakt reports a change but no newer plays. Checking the full list once (back-dated plays)...")
             entries = Trakt.history(null) { m -> log(m) }
             fresh = pick(entries, synced, unmatched)
-            incremental = false
         }
         val newest = entries.maxOfOrNull { normTs(jstr(it, "watched_at")) ?: "" } ?: ""
         val heldBack = entries.count {
@@ -348,11 +456,13 @@ object SyncEngine {
         var episodes = 0
         var skipped = 0
         var untraced = 0
-        var stopped = false
-        val unmatchedNames = HashMap<String, Int>()
+        var stoppedEarly = false
+        var lastLeft: Int? = null
+        val runNames = HashMap<String, Int>()
         var start = 0
         var n = 0
         while (start < fresh.size) {
+            checkStop()
             val chunk = fresh.subList(start, minOf(start + CHUNK, fresh.size))
             start += CHUNK
             n++
@@ -383,43 +493,51 @@ object SyncEngine {
             movies += addedMovies
             episodes += addedEpisodes
             val f = failedKeys(o, b.index)
-            for (name in f.notes) {
-                unmatchedNames[name] = (unmatchedNames[name] ?: 0) + 1
-            }
             untraced += f.unmatched
             for ((key, hist) in b.histByKey) {
-                if (f.keys.contains(key)) unmatched.addAll(hist) else synced.addAll(hist)
+                if (f.keys.contains(key)) {
+                    unmatched.addAll(hist)
+                    val title = b.titles[key] ?: "Unknown title"
+                    titles[title] = (titles[title] ?: 0) + hist.size
+                    runNames[title] = (runNames[title] ?: 0) + hist.size
+                } else {
+                    synced.addAll(hist)
+                }
             }
             Store.saveSynced(synced)
             Store.saveUnmatched(unmatched)
+            Store.saveUnmatchedTitles(titles)
             progressDone = n
             val left = r.header("x-ratelimit-remaining")?.toIntOrNull()
+            if (left != null) lastLeft = left
             log(
                 "Batch $n/$total: Simkl added $addedMovies movies, $addedEpisodes episodes" +
                     (if (left != null) " ($left Simkl requests left today)" else "")
             )
             if (left != null && left <= 2 && n < total) {
                 log("Stopping early: Simkl's daily request limit is almost used up. Progress is saved. Tap Sync again after midnight US Eastern.")
-                stopped = true
+                stoppedEarly = true
                 break
             }
         }
 
         if (skipped > 0) log("$skipped play(s) had no usable date or ids and were skipped.")
-        if (unmatchedNames.isNotEmpty()) {
-            val top = unmatchedNames.entries.sortedByDescending { it.value }.take(12)
+        if (runNames.isNotEmpty()) {
+            val top = runNames.entries.sortedByDescending { it.value }.take(10)
             log(
-                "Simkl could not match ${unmatchedNames.size} title(s): " + top.joinToString(", ") { it.key } +
-                    (if (unmatchedNames.size > top.size) ", ..." else "")
+                "Simkl could not match ${runNames.size} title(s): " + top.joinToString(", ") { it.key } +
+                    (if (runNames.size > top.size) ", ..." else "")
             )
-            log("They are not re-sent on every sync. Settings > Retry unmatched tries them again.")
+            log("They are not re-sent on every sync. See Settings > Unmatched titles.")
         }
         if (untraced > 0) log("($untraced unmatched item(s) could not be traced back to a play and were treated as done.)")
 
+        var message = "Nothing to send"
         if (dryRun) {
             log("Preview done: would send about $movies movies and $episodes episodes. Nothing was changed or saved.")
+            message = "Preview: $movies movies, $episodes episodes"
         } else {
-            if (!stopped) {
+            if (!stoppedEarly) {
                 // Sync cache: remember how far we have read so the next sync only asks for newer plays.
                 if (stamp.isNotEmpty()) Store.traktHistoryStamp = stamp
                 if (newest.isNotEmpty()) {
@@ -434,7 +552,18 @@ object SyncEngine {
             if (movies + episodes == 0 && fresh.isNotEmpty()) {
                 log("Note: Simkl ignores plays already marked watched, so their existing dates are kept.")
             }
+            message = if (stoppedEarly) {
+                "Stopped early at Simkl's daily limit: $movies movies, $episodes episodes sent"
+            } else {
+                "$movies movies and $episodes episodes added"
+            }
         }
         logRequests()
+        val unmatchedList = runNames.entries.sortedByDescending { it.value }.map { Pair(it.key, it.value) }
+        return SyncResult(
+            true, message, movies, episodes,
+            read = entries.size, toSend = fresh.size, unmatched = unmatchedList,
+            simklLeft = lastLeft, nothingNew = fresh.isEmpty()
+        )
     }
 }

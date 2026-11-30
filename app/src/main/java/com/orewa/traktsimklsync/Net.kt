@@ -12,6 +12,9 @@ import java.util.concurrent.atomic.AtomicInteger
 /** A problem we can explain to the user in one line. */
 class SyncError(message: String) : Exception(message)
 
+/** The user (or Android) asked the running sync to stop. Progress made so far is already saved. */
+class StopRequested : Exception("Stopped")
+
 class Resp(val status: Int, val body: String, private val headers: Map<String, String>) {
     fun header(name: String): String? = headers[name.lowercase()]
 
@@ -34,10 +37,10 @@ fun nowSec(): Long = System.currentTimeMillis() / 1000
 /**
  * Read-only safeguard for Trakt. Every request in the app goes through Net.call, which runs this
  * check first, so nothing can write to or change a Trakt account:
- *  - api.trakt.tv: ONLY "GET /sync/history" and "GET /sync/last_activities" (reading).
+ *  - api.trakt.tv: ONLY "GET /sync/history", "GET /sync/last_activities" and "GET /users/settings" (reading).
  *  - auth.trakt.tv: ONLY the sign-in calls (device code, device token, token refresh).
  *  - any other Trakt address, any non-https address, and any unknown host is blocked.
- * Simkl is the only other host the app may talk to.
+ * Simkl, and your own Discord webhook (POST /api/webhooks/... only), are the only other places it may talk to.
  * Note: Trakt cannot limit a login token to read-only, so this protection lives in this code.
  */
 object Guard {
@@ -50,7 +53,7 @@ object Guard {
         val path = u.path
         if (u.protocol != "https") throw SyncError("Blocked: only https requests are allowed.")
         if (host == "api.trakt.tv") {
-            if (m == "GET" && (path == "/sync/history" || path == "/sync/last_activities")) {
+            if (m == "GET" && (path == "/sync/history" || path == "/sync/last_activities" || path == "/users/settings")) {
                 traktReads.incrementAndGet()
                 return
             }
@@ -61,9 +64,13 @@ object Guard {
             if (m == "POST" && signIn) return
             throw SyncError("Blocked: this app only uses Trakt sign-in, not $m $path.")
         }
+        if (host == "discord.com" || host == "discordapp.com") {
+            if (m == "POST" && path.startsWith("/api/webhooks/")) return
+            throw SyncError("Blocked: this app only posts reports to your Discord webhook.")
+        }
         if (host.contains("trakt")) throw SyncError("Blocked: unexpected Trakt address $host.")
         if (host == "api.simkl.com") return
-        throw SyncError("Blocked: the app only talks to Trakt (read-only) and Simkl, not $host.")
+        throw SyncError("Blocked: the app only talks to Trakt (read-only), Simkl and your Discord webhook, not $host.")
     }
 }
 
@@ -139,11 +146,19 @@ object Net {
                 }
                 return Resp(status, text, hdrs)
             } catch (e: IOException) {
-                if (attempt < retries) {
+                // No internet: give up after one quick retry instead of waiting through every attempt.
+                val tries = if (e is java.net.UnknownHostException) 1 else retries
+                if (attempt < tries) {
                     Thread.sleep(1000L * (1 shl attempt))
                     continue
                 }
-                throw SyncError("Network error: " + (e.message ?: e.toString()))
+                val host = URL(url).host
+                val why = when (e) {
+                    is java.net.UnknownHostException -> "no internet connection (could not reach $host)"
+                    is java.net.SocketTimeoutException -> "timed out talking to $host"
+                    else -> e.message ?: e.toString()
+                }
+                throw SyncError("Network problem: $why")
             } finally {
                 conn.disconnect()
             }

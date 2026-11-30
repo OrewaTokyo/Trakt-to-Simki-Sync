@@ -32,10 +32,9 @@ object Trakt {
 
     fun saveTokens(o: JSONObject) {
         val created = o.optLong("created_at", nowSec())
-        Store.traktAccess = o.getString("access_token")
-        // Refresh tokens are single-use: always keep the newest one.
-        Store.traktRefresh = if (o.isNull("refresh_token")) "" else o.getString("refresh_token")
-        Store.traktExpires = created + o.optLong("expires_in", 86400L)
+        // Refresh tokens are single-use: always keep the newest one. Saved in one write.
+        val refresh = if (o.isNull("refresh_token")) "" else o.getString("refresh_token")
+        Store.setTraktTokens(o.getString("access_token"), refresh, created + o.optLong("expires_in", 86400L))
     }
 
     fun ensureToken(force: Boolean = false): String = synchronized(Store.tokenLock) {
@@ -78,6 +77,13 @@ object Trakt {
         throw SyncError("Trakt rejected the login. Tap 'Connect Trakt' again.")
     }
 
+    /** Account name, used to notice when you connect a different Trakt account. "" if Trakt doesn't say. */
+    fun accountName(): String {
+        val o = get("/users/settings").obj() ?: return ""
+        val u = o.optJSONObject("user") ?: return ""
+        return jstr(u, "username") ?: jstr(u.optJSONObject("ids"), "slug") ?: ""
+    }
+
     /**
      * One small read that says whether the watch history changed (Trakt's recommended way to avoid
      * re-downloading it). Returns "" if Trakt's answer has no watched markers, which turns the check off.
@@ -95,6 +101,7 @@ object Trakt {
         val out = ArrayList<JSONObject>()
         var page = 1
         while (true) {
+            SyncEngine.checkStop()
             val since = if (startAt != null) "&start_at=" + Net.enc(startAt) else ""
             val r = get("/sync/history?page=$page&limit=1000$since")
             val arr = r.arr() ?: JSONArray()
