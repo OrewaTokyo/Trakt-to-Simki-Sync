@@ -51,6 +51,7 @@ in your Trakt account's connected apps.
 - **Sync cache:** the first sync reads your whole Trakt history and remembers how far it got.
   Every later sync first asks Trakt one small question (`/sync/last_activities`: anything new?). If not,
   it stops there. If yes, it reads only the plays since the last sync, not the whole list again.
+  About once a week, when something changed, it also does a full read to catch plays added on Trakt with an old date.
   *Settings > Re-read full Trakt history* forces a full read. If Trakt reports a change but no newer
   plays, the app checks the full list once, so back-dated plays are not missed.
 - Sends the exact Trakt `watched_at` (UTC, to the second) for every movie and episode.
@@ -67,12 +68,13 @@ in your Trakt account's connected apps.
 
 - **Stop button and background sync.** A real sync runs as a foreground service with a progress notification
   and a Stop button, so it keeps going if you leave the app or the screen turns off.
-- **Auto-sync about once a day** (Settings). Runs only after your first full sync. It makes one cheap Trakt check
+- **Auto-sync about once a day** (Settings), on Wi-Fi only by default (untick to allow mobile data). Retries soon if there was no internet. Runs only after your first full sync. It makes one cheap Trakt check
   and only contacts Simkl when Trakt has new plays. It posts a notification only when something was added or it failed.
 - **Discord report.** Paste a webhook URL in Settings and every sync (manual or auto, including failures) posts a short
   embed: what was added, plays read, requests used, Simkl requests left, and titles Simkl couldn't match.
   Mentions are disabled. "Send test" checks the webhook. Untick "Also report when nothing is new" to skip empty syncs.
 - **Unmatched titles** list (Settings) with Copy / Share, and **Copy log / Share log** buttons under the log.
+  The log of the last sync is kept, so it is still there after Android closes the app.
 - **Encrypted storage.** Login tokens, the Trakt client secret and the webhook URL are encrypted with the Android Keystore.
 - **Account-switch safety.** If you connect a different Trakt or Simkl account, the sync memory is reset automatically.
 

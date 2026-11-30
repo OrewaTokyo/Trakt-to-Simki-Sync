@@ -11,13 +11,15 @@ import android.content.Context
 object AutoSync {
     private const val JOB_ID = 7100
 
-    fun apply(ctx: Context) {
+    /** [reschedule] replaces an existing job (needed when an option such as Wi-Fi only changes). */
+    fun apply(ctx: Context, reschedule: Boolean = false) {
         try {
             val js = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
             if (Store.autoSync) {
-                if (js.getPendingJob(JOB_ID) == null) {
+                if (reschedule || js.getPendingJob(JOB_ID) == null) {
+                    val net = if (Store.autoWifiOnly) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY
                     val info = JobInfo.Builder(JOB_ID, ComponentName(ctx, AutoSyncJob::class.java))
-                        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                        .setRequiredNetworkType(net)
                         .setPeriodic(24L * 60L * 60L * 1000L)
                         .setPersisted(true)
                         .build()
@@ -50,7 +52,8 @@ class AutoSyncJob : JobService() {
             } else if (r.movies + r.episodes > 0) {
                 Notifier.result(this, "Auto-sync", r.message)
             }
-            jobFinished(params, false)
+            // Retry soon only for temporary problems such as no internet.
+            jobFinished(params, !r.ok && r.transient)
         }
         return started
     }

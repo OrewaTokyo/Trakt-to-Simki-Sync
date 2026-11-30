@@ -238,7 +238,9 @@ class SyncResult(
     val toSend: Int = 0,
     val unmatched: List<Pair<String, Int>> = emptyList(),
     val simklLeft: Int? = null,
-    val nothingNew: Boolean = false
+    val nothingNew: Boolean = false,
+    /** A temporary problem (no internet): the daily job may try again soon. */
+    val transient: Boolean = false
 )
 
 object SyncEngine {
@@ -334,12 +336,13 @@ object SyncEngine {
                 } catch (e: SyncError) {
                     val m = e.message ?: "Unknown error"
                     log("ERROR: $m")
-                    result = SyncResult(false, m, 0, 0)
+                    result = SyncResult(false, m, 0, 0, transient = m.startsWith("Network problem"))
                 } catch (e: Exception) {
                     log("ERROR: $e")
                     result = SyncResult(false, e.toString(), 0, 0)
                 }
                 if (!dryRun) reportToDiscord(source, result, startedMs)
+                if (!dryRun) Store.saveLastLog(text())
             } finally {
                 running = false
                 cancelRequested = false
@@ -421,14 +424,20 @@ object SyncEngine {
         }
 
         // Step 2: first sync reads everything once; later syncs read only plays since the cache marker.
-        val incremental = cursor.isNotEmpty()
+        // A full read about once a week also catches plays added on Trakt with an old date.
+        val deepCheckDue = nowSec() - Store.lastFullRead > 7L * 86400L
+        val incremental = cursor.isNotEmpty() && !deepCheckDue
+        var fullRead = !incremental
         var entries: List<JSONObject>
         if (incremental) {
             val since = shiftDays(cursor, -1)
             log("Reading only plays since $since. Your full history is already remembered.")
             entries = Trakt.history(since) { m -> log(m) }
-        } else {
+        } else if (cursor.isEmpty()) {
             log("First sync: reading your full Trakt history. It is remembered, so later syncs only read what is new.")
+            entries = Trakt.history(null) { m -> log(m) }
+        } else {
+            log("Weekly deep check: reading your full Trakt history once to catch back-dated plays.")
             entries = Trakt.history(null) { m -> log(m) }
         }
         var fresh = pick(entries, synced, unmatched)
@@ -436,6 +445,7 @@ object SyncEngine {
             log("Trakt reports a change but no newer plays. Checking the full list once (back-dated plays)...")
             entries = Trakt.history(null) { m -> log(m) }
             fresh = pick(entries, synced, unmatched)
+            fullRead = true
         }
         val newest = entries.maxOfOrNull { normTs(jstr(it, "watched_at")) ?: "" } ?: ""
         val heldBack = entries.count {
@@ -539,6 +549,7 @@ object SyncEngine {
         } else {
             if (!stoppedEarly) {
                 // Sync cache: remember how far we have read so the next sync only asks for newer plays.
+                if (fullRead) Store.lastFullRead = nowSec()
                 if (stamp.isNotEmpty()) Store.traktHistoryStamp = stamp
                 if (newest.isNotEmpty()) {
                     val old = Store.traktCursor

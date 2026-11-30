@@ -134,6 +134,18 @@ object Store {
             p.edit().putBoolean("auto_sync", v).apply()
         }
 
+    /** Auto-sync only on unmetered networks (Wi-Fi). */
+    var autoWifiOnly: Boolean
+        get() = p.getBoolean("auto_wifi_only", true)
+        set(v) {
+            p.edit().putBoolean("auto_wifi_only", v).apply()
+        }
+
+    /** When the full Trakt list was last read (epoch seconds). Used for the weekly deep check. */
+    var lastFullRead: Long
+        get() = gl("last_full_read")
+        set(v) = pl("last_full_read", v)
+
     var lastSync: String
         get() = gs("last_sync")
         set(v) = ps("last_sync", v)
@@ -212,6 +224,26 @@ object Store {
         if (!tmp.renameTo(f)) {
             f.delete()
             tmp.renameTo(f)
+        }
+    }
+
+    private fun logFile(): File = File(idsFile.parentFile, "last_log.txt")
+
+    /** Keeps the log of the last real sync, so it is still there after Android closes the app. */
+    fun saveLastLog(text: String) {
+        try {
+            logFile().writeText(text)
+        } catch (e: Exception) {
+            // not essential
+        }
+    }
+
+    fun loadLastLog(): String {
+        return try {
+            val f = logFile()
+            if (f.exists()) f.readText() else ""
+        } catch (e: Exception) {
+            ""
         }
     }
 

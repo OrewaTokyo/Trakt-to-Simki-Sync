@@ -99,6 +99,7 @@ class MainActivity : Activity() {
     private lateinit var simkl: AccountViews
     private lateinit var anime: CheckBox
     private lateinit var autoCb: CheckBox
+    private lateinit var wifiCb: CheckBox
     private lateinit var idleCb: CheckBox
     private lateinit var recheckBtn: Button
     private lateinit var retryBtn: Button
@@ -275,6 +276,8 @@ class MainActivity : Activity() {
         logView.setPadding(dp(12), dp(12), dp(12), dp(12))
         logView.minHeight = dp(140)
         logView.setTextIsSelectable(true)
+        val savedLog = Store.loadLastLog()
+        if (savedLog.isNotEmpty() && SyncEngine.text().isEmpty()) logView.text = savedLog
         addTo(root, logView, 14)
 
         val logRow = LinearLayout(this)
@@ -345,10 +348,21 @@ class MainActivity : Activity() {
         autoCb.isChecked = Store.autoSync
         autoCb.setOnCheckedChangeListener { _, checked ->
             Store.autoSync = checked
-            AutoSync.apply(this)
+            AutoSync.apply(this, true)
             if (checked) askNotifications()
         }
         settingsBody.addView(autoCb)
+
+        wifiCb = CheckBox(this)
+        wifiCb.id = 7010
+        wifiCb.text = "Auto-sync on Wi-Fi only"
+        wifiCb.setTextColor(fg)
+        wifiCb.isChecked = Store.autoWifiOnly
+        wifiCb.setOnCheckedChangeListener { _, checked ->
+            Store.autoWifiOnly = checked
+            AutoSync.apply(this, true)
+        }
+        settingsBody.addView(wifiCb)
 
         unmatchedBtn = button("Unmatched titles") { showUnmatched() }
         settingsBody.addView(unmatchedBtn)
@@ -387,6 +401,13 @@ class MainActivity : Activity() {
                 12f, muted, false
             )
         )
+        val build = try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            "Version " + info.versionName + " (build " + info.versionCode + ")"
+        } catch (e: Exception) {
+            "Version unknown"
+        }
+        settingsBody.addView(text(build, 12f, muted, false))
         addTo(root, settingsBody, 8)
 
         setContentView(scroll)
@@ -544,7 +565,13 @@ class MainActivity : Activity() {
         } else {
             askNotifications()
             startingUntil = System.currentTimeMillis() + 4000L
-            SyncService.start(this, false)
+            try {
+                SyncService.start(this, false)
+            } catch (e: Exception) {
+                // If Android refuses the background service, still sync (it just stops if you leave the app).
+                toast("Could not start the background service; syncing inside the app instead.")
+                SyncEngine.start(false, "Manual")
+            }
             ui.postDelayed({ render() }, 4200L)
         }
         render()
