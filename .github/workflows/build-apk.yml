@@ -68,7 +68,17 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle "$BUILD_TASK" --console=plain
+        run: |
+          set -o pipefail
+          gradle "$BUILD_TASK" --console=plain 2>&1 | tee build.log
+
+      - name: Show compile errors
+        if: failure()
+        run: |
+          echo "=== Kotlin compile errors (lines starting with 'e:') ==="
+          grep -E "^e: " build.log | sed 's#file:///home/runner/work/[^/]*/[^/]*/##' | head -60 || true
+          echo "=== other errors ==="
+          grep -E "error:|FAILURE|What went wrong" -A3 build.log | head -40 || true
 
       - uses: actions/upload-artifact@v4
         with:
