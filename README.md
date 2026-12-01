@@ -5,6 +5,14 @@ original date and time of every watch. Open the app, tap **Sync**.
 
 No extra libraries: plain Kotlin + the Android SDK. Android 7.0+.
 
+## The app
+
+Four tabs along the bottom:
+- **Sync**: connection chips, a status card with the big *Preview* / *Sync now* buttons (and *Stop* while running), and three stat tiles.
+- **Log**: the activity log of the current or last run, with Copy and Share.
+- **Tools**: Verify, unmatched titles, sync memory (re-read / forget), backup and restore, diagnostics.
+- **Settings**: accounts and API keys, sync options, the Discord report, and an About card.
+
 ## Build the APK
 
 1. Put `.github/workflows/build-apk.yml` in the repo (add it through the GitHub web page).

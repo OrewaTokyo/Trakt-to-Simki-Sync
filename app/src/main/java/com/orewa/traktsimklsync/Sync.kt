@@ -287,6 +287,11 @@ object SyncEngine {
     @Volatile
     private var cancelRequested: Boolean = false
 
+    /** "sync", "preview" or "verify" while something is running. */
+    @Volatile
+    var runKind: String = ""
+        private set
+
     @Volatile
     var progressDone: Int = 0
 
@@ -372,6 +377,7 @@ object SyncEngine {
             if (running) return false
             running = true
             cancelRequested = false
+            runKind = kind
             lines.clear()
         }
         Thread {
