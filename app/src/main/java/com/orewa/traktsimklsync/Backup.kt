@@ -23,6 +23,15 @@ object Backup {
         val simklAccount: String
     )
 
+    /** Built with a loop on purpose: passing Kotlin collections to the Java JSONArray constructor can fail to compile. */
+    private fun longArray(values: Collection<Long>): JSONArray {
+        val a = JSONArray()
+        for (v in values) {
+            a.put(v)
+        }
+        return a
+    }
+
     fun export(): String {
         val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
         f.timeZone = TimeZone.getTimeZone("UTC")
@@ -43,10 +52,18 @@ object Backup {
         opts.put("wifiOnly", Store.autoWifiOnly)
         opts.put("discordOnIdle", Store.discordOnIdle)
         o.put("options", opts)
-        o.put("synced", JSONArray(Store.loadSynced()))
-        o.put("unmatched", JSONArray(Store.loadUnmatched()))
-        o.put("unmatchedTitles", JSONObject(Store.loadUnmatchedTitles()))
-        o.put("numberingOverrides", JSONArray(Store.loadOverrides()))
+        o.put("synced", longArray(Store.loadSynced()))
+        o.put("unmatched", longArray(Store.loadUnmatched()))
+        val titleObj = JSONObject()
+        for ((title, count) in Store.loadUnmatchedTitles()) {
+            titleObj.put(title, count)
+        }
+        o.put("unmatchedTitles", titleObj)
+        val overrideArr = JSONArray()
+        for (v in Store.loadOverrides()) {
+            overrideArr.put(v)
+        }
+        o.put("numberingOverrides", overrideArr)
         val ids = JSONObject()
         ids.put("trakt", Store.traktClientId)
         ids.put("simkl", Store.simklClientId)

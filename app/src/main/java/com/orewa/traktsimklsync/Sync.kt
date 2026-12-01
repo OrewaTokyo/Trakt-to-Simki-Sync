@@ -65,6 +65,15 @@ class Batch(
     val counts: Map<String, Int>
 )
 
+/** Ids map -> JSON object, with a loop (avoids passing Kotlin maps to the Java JSONObject constructor). */
+fun idsJson(ids: Map<String, String>): JSONObject {
+    val o = JSONObject()
+    for ((k, v) in ids) {
+        o.put(k, v)
+    }
+    return o
+}
+
 fun labelOf(title: String?, year: Int): String {
     val t = if (title.isNullOrEmpty()) "Unknown title" else title
     return if (year > 0) "$t ($year)" else t
@@ -130,7 +139,7 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean, overrides: Set<Str
     val movieArr = JSONArray()
     for ((key, r) in movies) {
         val o = JSONObject()
-        o.put("ids", JSONObject(r.ids))
+        o.put("ids", idsJson(r.ids))
         o.put("watched_at", r.watchedAt)
         if (r.title != null) o.put("title", r.title)
         if (r.year > 0) o.put("year", r.year)
@@ -171,7 +180,7 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean, overrides: Set<Str
             seasonArr.put(so)
         }
         val o = JSONObject()
-        o.put("ids", JSONObject(r.ids))
+        o.put("ids", idsJson(r.ids))
         o.put("seasons", seasonArr)
         if (r.title != null) o.put("title", r.title)
         if (r.year > 0) o.put("year", r.year)
