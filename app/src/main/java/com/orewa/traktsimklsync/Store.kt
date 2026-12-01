@@ -127,6 +127,13 @@ object Store {
             p.edit().putBoolean("discord_idle", v).apply()
         }
 
+    /** Retry unmatched anime once with the other season numbering (TVDB flag flipped). */
+    var rescueAnime: Boolean
+        get() = p.getBoolean("rescue_anime", true)
+        set(v) {
+            p.edit().putBoolean("rescue_anime", v).apply()
+        }
+
     /** Daily background sync (only runs after the first full sync). */
     var autoSync: Boolean
         get() = p.getBoolean("auto_sync", false)
@@ -227,6 +234,57 @@ object Store {
         }
     }
 
+    private fun overridesFile(): File = File(idsFile.parentFile, "numbering_overrides.txt")
+    private fun verifyFile(): File = File(idsFile.parentFile, "last_verify.txt")
+
+    /** Shows that only matched on Simkl after switching the season numbering; sent that way from now on. */
+    fun loadOverrides(): HashSet<String> {
+        val s = HashSet<String>()
+        val f = overridesFile()
+        if (f.exists()) {
+            f.forEachLine { line ->
+                val v = line.trim()
+                if (v.isNotEmpty()) {
+                    s.add(v)
+                }
+            }
+        }
+        return s
+    }
+
+    fun saveOverrides(s: Set<String>) {
+        try {
+            overridesFile().writeText(s.joinToString("\n"))
+        } catch (e: Exception) {
+            // not essential
+        }
+    }
+
+    /** True once a Verify result has been saved. */
+    var hasVerify: Boolean
+        get() = p.getBoolean("has_verify", false)
+        set(v) {
+            p.edit().putBoolean("has_verify", v).apply()
+        }
+
+    fun saveVerify(text: String) {
+        try {
+            verifyFile().writeText(text)
+            hasVerify = true
+        } catch (e: Exception) {
+            // not essential
+        }
+    }
+
+    fun loadVerify(): String {
+        return try {
+            val f = verifyFile()
+            if (f.exists()) f.readText() else ""
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
     private fun logFile(): File = File(idsFile.parentFile, "last_log.txt")
 
     /** Keeps the log of the last real sync, so it is still there after Android closes the app. */
@@ -316,6 +374,7 @@ object Store {
         idsFile.delete()
         unmatchedFile().delete()
         titlesFile().delete()
+        overridesFile().delete()
         syncedCount = 0L
         unmatchedCount = 0L
         unmatchedTitleCount = 0L

@@ -30,6 +30,9 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** One account block (inside Settings): status line, connect/disconnect buttons, and the code box. */
 class AccountViews(
@@ -49,6 +52,12 @@ class AccountViews(
 }
 
 class MainActivity : Activity() {
+    companion object {
+        private const val REQ_BACKUP = 201
+        private const val REQ_RESTORE = 202
+        private const val REQ_DIAG = 203
+    }
+
     private val ui = Handler(Looper.getMainLooper())
 
     private var bg = 0
@@ -105,6 +114,11 @@ class MainActivity : Activity() {
     private lateinit var retryBtn: Button
     private lateinit var unmatchedBtn: Button
     private lateinit var resetBtn: Button
+    private lateinit var rescueCb: CheckBox
+    private lateinit var verifyBtn: Button
+    private lateinit var lastVerifyBtn: Button
+    private lateinit var backupBtn: Button
+    private lateinit var restoreBtn: Button
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
@@ -208,6 +222,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
+        Diag.init(this)
         AutoSync.apply(this)
 
         bg = pick("#F6F5F2", "#121211")
@@ -341,6 +356,14 @@ class MainActivity : Activity() {
         anime.setOnCheckedChangeListener { _, checked -> Store.useTvdbAnime = checked }
         settingsBody.addView(anime)
 
+        rescueCb = CheckBox(this)
+        rescueCb.id = 7011
+        rescueCb.text = "Retry unmatched anime with the other season numbering"
+        rescueCb.setTextColor(fg)
+        rescueCb.isChecked = Store.rescueAnime
+        rescueCb.setOnCheckedChangeListener { _, checked -> Store.rescueAnime = checked }
+        settingsBody.addView(rescueCb)
+
         autoCb = CheckBox(this)
         autoCb.id = 7008
         autoCb.text = "Auto-sync about once a day (after your first sync)"
@@ -372,6 +395,42 @@ class MainActivity : Activity() {
         settingsBody.addView(recheckBtn)
         resetBtn = button("Forget what was synced") { onReset() }
         settingsBody.addView(resetBtn)
+
+        settingsBody.addView(sectionTitle("Tools"))
+        verifyBtn = button("Verify (Trakt vs Simkl)") { onVerify() }
+        settingsBody.addView(verifyBtn)
+        lastVerifyBtn = button("Last verify result") { showVerify() }
+        settingsBody.addView(lastVerifyBtn)
+        val backupRow = LinearLayout(this)
+        backupRow.orientation = LinearLayout.HORIZONTAL
+        backupBtn = button("Save backup") {
+            pickSave("trakt-simkl-backup-" + stampName(false) + ".json", "application/json", REQ_BACKUP)
+        }
+        restoreBtn = button("Restore backup") { pickOpen(REQ_RESTORE) }
+        backupRow.addView(backupBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        backupRow.addView(restoreBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        settingsBody.addView(backupRow)
+
+        settingsBody.addView(sectionTitle("Diagnostics"))
+        settingsBody.addView(
+            text(
+                "Records what the app does: an event log with every request's timing, a performance table with one row per run, " +
+                    "crashes, and why Android closed the app. After a few days, save the file and send it for analysis. " +
+                    "It has no tokens, keys or webhook, but it does list titles Simkl could not match.",
+                12f, muted, false
+            )
+        )
+        val diagRow = LinearLayout(this)
+        diagRow.orientation = LinearLayout.HORIZONTAL
+        diagRow.addView(
+            button("Save diagnostics file") { pickSave("trakt-simkl-diagnostics-" + stampName(true) + ".zip", "application/zip", REQ_DIAG) },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        diagRow.addView(
+            button("Share summary") { shareText("Trakt to Simkl diagnostics summary", Diag.reportText()) },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        settingsBody.addView(diagRow)
 
         settingsBody.addView(sectionTitle("Discord report"))
         settingsBody.addView(
@@ -526,6 +585,123 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun stampName(withTime: Boolean): String =
+        SimpleDateFormat(if (withTime) "yyyyMMdd-HHmm" else "yyyyMMdd", Locale.US).format(Date())
+
+    private fun pickSave(name: String, mime: String, code: Int) {
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = mime
+        i.putExtra(Intent.EXTRA_TITLE, name)
+        try {
+            startActivityForResult(i, code)
+        } catch (e: ActivityNotFoundException) {
+            toast("No file picker found.")
+        }
+    }
+
+    private fun pickOpen(code: Int) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = "*/*"
+        try {
+            startActivityForResult(i, code)
+        } catch (e: ActivityNotFoundException) {
+            toast("No file picker found.")
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data == null) return
+        val uri = data.data ?: return
+        if (requestCode == REQ_BACKUP) {
+            writeTo(uri, "Backup saved.") { Backup.export().toByteArray(Charsets.UTF_8) }
+        } else if (requestCode == REQ_DIAG) {
+            writeTo(uri, "Diagnostics file saved.") { Diag.buildZip() }
+        } else if (requestCode == REQ_RESTORE) {
+            readBackup(uri)
+        }
+    }
+
+    /** Builds the bytes and writes them to the chosen file, off the main thread. */
+    private fun writeTo(uri: Uri, okMsg: String, produce: () -> ByteArray) {
+        Thread {
+            val err = try {
+                val bytes = produce()
+                val os = contentResolver.openOutputStream(uri)
+                if (os == null) {
+                    "Could not open the file."
+                } else {
+                    os.use { it.write(bytes) }
+                    ""
+                }
+            } catch (e: Exception) {
+                e.message ?: e.toString()
+            }
+            runOnUiThread { toast(if (err.isEmpty()) okMsg else "Failed: $err") }
+        }.start()
+    }
+
+    private fun readBackup(uri: Uri) {
+        Thread {
+            try {
+                val stream = contentResolver.openInputStream(uri) ?: throw SyncError("Could not open the file.")
+                val text = stream.use { String(it.readBytes(), Charsets.UTF_8) }
+                val s = Backup.parse(text)
+                runOnUiThread { confirmRestore(s) }
+            } catch (e: Exception) {
+                runOnUiThread { toast("Could not read the backup: " + (e.message ?: e.toString())) }
+            }
+        }.start()
+    }
+
+    private fun confirmRestore(s: Backup.Summary) {
+        if (SyncEngine.running) {
+            toast("Wait for the running sync to finish first.")
+            return
+        }
+        val diff = Backup.mismatch(s)
+        val warn = if (diff.isEmpty()) "" else "\n\nWarning: this backup is from a different $diff account."
+        confirm(
+            "Restore the backup from " + s.exportedAt + "?\n" + s.plays + " plays remembered, " + s.unmatched +
+                " unmatched. This replaces the current sync memory (keys and logins are not touched)." + warn,
+            "Restore"
+        ) {
+            Backup.apply(s)
+            toast("Backup restored.")
+            render()
+        }
+    }
+
+    private fun onVerify() {
+        confirm(
+            "Compare your Trakt watched lists with Simkl? It reads two lists from Trakt and checks your titles on Simkl in " +
+                "batches of 100 (a few dozen requests; free accounts get 500 a day). Nothing is changed.",
+            "Verify"
+        ) {
+            saveKeys()
+            val started = SyncEngine.startVerify { r -> ui.post { toast(r.message) } }
+            if (!started) toast("Something is already running.")
+            render()
+        }
+    }
+
+    private fun showVerify() {
+        val body = Store.loadVerify()
+        if (body.isEmpty()) {
+            toast("No verify result yet.")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Last verify result")
+            .setMessage(body)
+            .setPositiveButton("Share") { _, _ -> shareText("Trakt vs Simkl verify", body) }
+            .setNeutralButton("Copy") { _, _ -> copyText("Verify result", body) }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun onConnect(svc: String) {
         saveKeys()
         val err = Auth.start(svc)
@@ -655,6 +831,10 @@ class MainActivity : Activity() {
         retryBtn.isEnabled = !running && Store.unmatchedCount > 0L
         unmatchedBtn.text = "Unmatched titles (" + Store.unmatchedTitleCount + ")"
         unmatchedBtn.isEnabled = Store.unmatchedTitleCount > 0L
+        verifyBtn.isEnabled = !running && ready
+        lastVerifyBtn.isEnabled = Store.hasVerify
+        backupBtn.isEnabled = !running
+        restoreBtn.isEnabled = !running
     }
 
     private fun renderAccount(a: AccountViews, connected: Boolean) {

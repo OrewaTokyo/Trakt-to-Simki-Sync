@@ -46,6 +46,8 @@ class SyncService : Service() {
             return START_NOT_STICKY
         }
         Store.init(this)
+        Diag.init(this)
+        Diag.line("service", "onStartCommand")
         Notifier.ensureChannels(this)
         val first = Notifier.progress(this, "Starting...", 0, 0)
         if (Build.VERSION.SDK_INT >= 29) {
@@ -83,6 +85,7 @@ class SyncService : Service() {
     }
 
     private fun finish(r: SyncResult) {
+        Diag.line("service", "finish ok=${r.ok}")
         cleanup()
         if (!previewRun) {
             if (r.ok) {
@@ -103,6 +106,7 @@ class SyncService : Service() {
     }
 
     override fun onDestroy() {
+        Diag.line("service", "onDestroy")
         SyncEngine.removeListener(listener)
         val w = wake
         if (w != null && w.isHeld) w.release()

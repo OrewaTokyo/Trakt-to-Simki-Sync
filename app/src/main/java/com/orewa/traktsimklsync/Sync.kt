@@ -58,7 +58,11 @@ class Batch(
     val episodes: Int,
     val samples: List<String>,
     /** item key -> "Title (year)", for the unmatched list */
-    val titles: Map<String, String>
+    val titles: Map<String, String>,
+    /** show item key -> the JSON item sent (used to retry with the other season numbering) */
+    val showItems: Map<String, JSONObject>,
+    /** item key -> number of movies/episodes in that item */
+    val counts: Map<String, Int>
 )
 
 fun labelOf(title: String?, year: Int): String {
@@ -66,7 +70,7 @@ fun labelOf(title: String?, year: Int): String {
     return if (year > 0) "$t ($year)" else t
 }
 
-fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean): Batch {
+fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean, overrides: Set<String> = emptySet()): Batch {
     val movies = LinkedHashMap<String, MovieRec>()
     val shows = LinkedHashMap<String, ShowRec>()
     var skipped = 0
@@ -119,6 +123,8 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean): Batch {
     val histByKey = HashMap<String, List<Long>>()
     val samples = ArrayList<String>()
     val titles = HashMap<String, String>()
+    val showItems = HashMap<String, JSONObject>()
+    val counts = HashMap<String, Int>()
     var episodeTotal = 0
 
     val movieArr = JSONArray()
@@ -130,6 +136,7 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean): Batch {
         if (r.year > 0) o.put("year", r.year)
         movieArr.put(o)
         histByKey[key] = r.hist
+        counts[key] = 1
         titles[key] = labelOf(r.title, r.year)
         for ((k, v) in r.ids) index["movie|$k|$v"] = key
         if (samples.size < 3) samples.add("${r.watchedAt}  ${r.title} (${r.year})")
@@ -146,6 +153,7 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean): Batch {
             }
             inner[k.second] = ts
         }
+        var showEps = 0
         val seasonArr = JSONArray()
         for ((sn, epMap) in bySeason) {
             val so = JSONObject()
@@ -157,6 +165,7 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean): Batch {
                 eo.put("watched_at", ts)
                 epArr.put(eo)
                 episodeTotal++
+                showEps++
             }
             so.put("episodes", epArr)
             seasonArr.put(so)
@@ -166,8 +175,11 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean): Batch {
         o.put("seasons", seasonArr)
         if (r.title != null) o.put("title", r.title)
         if (r.year > 0) o.put("year", r.year)
-        if (tvdbAnime) o.put("use_tvdb_anime_seasons", true)
+        // A show that only matched after switching the numbering is sent the other way from now on.
+        if (tvdbAnime != overrides.contains(key)) o.put("use_tvdb_anime_seasons", true)
         showArr.put(o)
+        showItems[key] = o
+        counts[key] = showEps
         histByKey[key] = r.hist
         titles[key] = labelOf(r.title, r.year)
         for ((k, v) in r.ids) index["show|$k|$v"] = key
@@ -182,7 +194,7 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean): Batch {
     val payload = JSONObject()
     if (movieArr.length() > 0) payload.put("movies", movieArr)
     if (showArr.length() > 0) payload.put("shows", showArr)
-    return Batch(payload, index, histByKey, skipped, movies.size, episodeTotal, samples, titles)
+    return Batch(payload, index, histByKey, skipped, movies.size, episodeTotal, samples, titles, showItems, counts)
 }
 
 class Failed(val keys: Set<String>, val notes: List<String>, val unmatched: Int)
@@ -228,7 +240,7 @@ fun shiftDays(ts: String, days: Int): String {
     }
 }
 
-/** What a finished sync reports to the service / job / screen. */
+/** What a finished run reports to the service / job / screen / Discord. */
 class SyncResult(
     val ok: Boolean,
     val message: String,
@@ -240,8 +252,19 @@ class SyncResult(
     val simklLeft: Int? = null,
     val nothingNew: Boolean = false,
     /** A temporary problem (no internet): the daily job may try again soon. */
-    val transient: Boolean = false
+    val transient: Boolean = false,
+    /** Titles sent to Simkl in this run, with how many movies/episodes each. */
+    val sent: List<Pair<String, Int>> = emptyList(),
+    /** Shows that only matched after switching the season numbering. */
+    val rescued: List<String> = emptyList(),
+    /** Full text of a Verify result. */
+    val detail: String = ""
 )
+
+/** A part of a show that Simkl could not match, queued to be retried with the other season numbering. */
+private class RetryItem(val key: String, val hist: List<Long>, val item: JSONObject, val title: String, val eps: Int)
+
+private class VerifyItem(val label: String, val isMovie: Boolean, val traktEps: Int, val json: JSONObject)
 
 object SyncEngine {
     private val lock = Any()
@@ -279,6 +302,7 @@ object SyncEngine {
             lines.add("$t  $msg")
             while (lines.size > 400) lines.removeAt(0)
         }
+        Diag.line("log", msg)
         notifyChange()
     }
 
@@ -286,7 +310,7 @@ object SyncEngine {
 
     fun lastLine(): String = synchronized(lock) { if (lines.isEmpty()) "" else lines[lines.size - 1] }
 
-    /** Asks the running sync to stop at the next safe point. Progress made so far is already saved. */
+    /** Asks the running job to stop at the next safe point. Progress made so far is already saved. */
     fun cancel() {
         if (running && !cancelRequested) {
             cancelRequested = true
@@ -313,11 +337,28 @@ object SyncEngine {
         }
     }
 
+    private fun reportVerify(r: SyncResult) {
+        try {
+            if (!Discord.configured() || r.detail.isEmpty()) return
+            val good = r.ok && r.movies + r.episodes == 0
+            val err = Discord.post(Discord.textEmbed("Verify: Trakt vs Simkl", r.detail, good))
+            if (err == null) log("Discord report sent.") else log("Discord report failed: $err")
+        } catch (e: Exception) {
+            log("Discord report failed: " + (e.message ?: e.toString()))
+        }
+    }
+
     /**
-     * False if a sync is already running. [source] ("Manual" / "Auto-sync") is shown in the Discord report.
-     * [onDone] is called on the sync thread when it ends.
+     * False if something is already running. [source] ("Manual" / "Auto-sync") is shown in the Discord report.
+     * [onDone] is called on the worker thread when it ends.
      */
-    fun start(dryRun: Boolean, source: String = "Manual", onDone: ((SyncResult) -> Unit)? = null): Boolean {
+    fun start(dryRun: Boolean, source: String = "Manual", onDone: ((SyncResult) -> Unit)? = null): Boolean =
+        launch(if (dryRun) "preview" else "sync", source, onDone)
+
+    /** Compares Trakt and Simkl. Changes nothing. */
+    fun startVerify(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("verify", "Verify", onDone)
+
+    private fun launch(kind: String, source: String, onDone: ((SyncResult) -> Unit)?): Boolean {
         synchronized(lock) {
             if (running) return false
             running = true
@@ -328,8 +369,13 @@ object SyncEngine {
             val startedMs = System.currentTimeMillis()
             var result = SyncResult(false, "Failed", 0, 0)
             try {
+                Diag.beginRun(kind, source)
                 try {
-                    result = doSync(dryRun)
+                    result = when (kind) {
+                        "verify" -> doVerify()
+                        "preview" -> doSync(true)
+                        else -> doSync(false)
+                    }
                 } catch (e: StopRequested) {
                     log("Stopped. Progress is saved; tap Sync to continue where it left off.")
                     result = SyncResult(false, "Stopped. Progress is saved.", 0, 0)
@@ -339,10 +385,13 @@ object SyncEngine {
                     result = SyncResult(false, m, 0, 0, transient = m.startsWith("Network problem"))
                 } catch (e: Exception) {
                     log("ERROR: $e")
+                    Diag.error("run", e)
                     result = SyncResult(false, e.toString(), 0, 0)
                 }
-                if (!dryRun) reportToDiscord(source, result, startedMs)
-                if (!dryRun) Store.saveLastLog(text())
+                if (kind == "sync") reportToDiscord(source, result, startedMs)
+                if (kind == "verify") reportVerify(result)
+                Diag.endRun(source, result, Guard.traktReads.get(), Simkl.posts.get())
+                if (kind != "preview") Store.saveLastLog(text())
             } finally {
                 running = false
                 cancelRequested = false
@@ -364,10 +413,13 @@ object SyncEngine {
 
     private fun logRequests() {
         log(
-            "Requests this sync: Trakt ${Guard.traktReads.get()} read(s), Simkl ${Simkl.posts.get()} write(s). " +
+            "Requests this run: Trakt ${Guard.traktReads.get()} read(s), Simkl ${Simkl.posts.get()} write(s). " +
                 "0 changes made to your Trakt account."
         )
     }
+
+    private fun top(m: Map<String, Int>): List<Pair<String, Int>> =
+        m.entries.sortedByDescending { it.value }.map { Pair(it.key, it.value) }
 
     private fun doSync(dryRun: Boolean): SyncResult {
         if (Store.traktClientId.isEmpty() || Store.simklClientId.isEmpty()) {
@@ -403,16 +455,21 @@ object SyncEngine {
         val synced = Store.loadSynced()
         val unmatched = Store.loadUnmatched()
         val titles = Store.loadUnmatchedTitles()
+        val overrides = Store.loadOverrides()
+        val rescueOn = Store.rescueAnime
 
         // Step 1: one small read that tells us whether anything changed since the last complete sync.
         checkStop()
         val savedStamp = Store.traktHistoryStamp
         val cursor = Store.traktCursor
+        var t0 = System.currentTimeMillis()
         val stamp = Trakt.historyStamp()
+        Diag.stampMs = System.currentTimeMillis() - t0
         if (stamp.isEmpty()) {
             log("Trakt gave no 'last watched' marker, so the quick check is off (the date cache still works).")
         }
         if (cursor.isNotEmpty() && stamp.isNotEmpty() && stamp == savedStamp) {
+            Diag.mode = "nothing-new"
             log("Nothing new on Trakt since your last sync (checked with 1 request).")
             if (!dryRun) {
                 Store.lastSync = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
@@ -428,25 +485,33 @@ object SyncEngine {
         val deepCheckDue = nowSec() - Store.lastFullRead > 7L * 86400L
         val incremental = cursor.isNotEmpty() && !deepCheckDue
         var fullRead = !incremental
+        t0 = System.currentTimeMillis()
         var entries: List<JSONObject>
         if (incremental) {
+            Diag.mode = "incremental"
             val since = shiftDays(cursor, -1)
             log("Reading only plays since $since. Your full history is already remembered.")
             entries = Trakt.history(since) { m -> log(m) }
         } else if (cursor.isEmpty()) {
+            Diag.mode = "first"
             log("First sync: reading your full Trakt history. It is remembered, so later syncs only read what is new.")
             entries = Trakt.history(null) { m -> log(m) }
         } else {
+            Diag.mode = "weekly"
             log("Weekly deep check: reading your full Trakt history once to catch back-dated plays.")
             entries = Trakt.history(null) { m -> log(m) }
         }
         var fresh = pick(entries, synced, unmatched)
         if (incremental && fresh.isEmpty() && stamp.isNotEmpty() && stamp != savedStamp) {
+            Diag.mode = "fallback-full"
             log("Trakt reports a change but no newer plays. Checking the full list once (back-dated plays)...")
             entries = Trakt.history(null) { m -> log(m) }
             fresh = pick(entries, synced, unmatched)
             fullRead = true
         }
+        Diag.readMs = System.currentTimeMillis() - t0
+        Diag.playsRead = entries.size
+        Diag.playsSent = fresh.size
         val newest = entries.maxOfOrNull { normTs(jstr(it, "watched_at")) ?: "" } ?: ""
         val heldBack = entries.count {
             val id = it.optLong("id", -1L)
@@ -469,6 +534,9 @@ object SyncEngine {
         var stoppedEarly = false
         var lastLeft: Int? = null
         val runNames = HashMap<String, Int>()
+        val sent = LinkedHashMap<String, Int>()
+        val preview = LinkedHashMap<String, Int>()
+        val retryItems = ArrayList<RetryItem>()
         var start = 0
         var n = 0
         while (start < fresh.size) {
@@ -476,12 +544,12 @@ object SyncEngine {
             val chunk = fresh.subList(start, minOf(start + CHUNK, fresh.size))
             start += CHUNK
             n++
-            val b = buildBatch(chunk, tvdb)
+            val b = buildBatch(chunk, tvdb, overrides)
             skipped += b.skipped
             if (dryRun) {
-                log("[preview] batch $n/$total: ${b.movies} movies, ${b.episodes} episodes")
-                if (n == 1) {
-                    for (s in b.samples) log("    $s")
+                for ((key, c) in b.counts) {
+                    val label = b.titles[key] ?: "Unknown title"
+                    preview[label] = (preview[label] ?: 0) + c
                 }
                 movies += b.movies
                 episodes += b.episodes
@@ -492,7 +560,9 @@ object SyncEngine {
                 progressDone = n
                 continue
             }
+            val sendStart = System.currentTimeMillis()
             val r = Simkl.postHistory(b.payload)
+            Diag.sendMs = Diag.sendMs + (System.currentTimeMillis() - sendStart)
             val o = r.obj()
             if ((r.status != 200 && r.status != 201) || o == null) {
                 throw SyncError("Simkl returned ${r.status}: ${r.body.take(200)}")
@@ -505,13 +575,20 @@ object SyncEngine {
             val f = failedKeys(o, b.index)
             untraced += f.unmatched
             for ((key, hist) in b.histByKey) {
+                val title = b.titles[key] ?: "Unknown title"
                 if (f.keys.contains(key)) {
-                    unmatched.addAll(hist)
-                    val title = b.titles[key] ?: "Unknown title"
-                    titles[title] = (titles[title] ?: 0) + hist.size
-                    runNames[title] = (runNames[title] ?: 0) + hist.size
+                    val item = b.showItems[key]
+                    if (rescueOn && item != null && !overrides.contains(key)) {
+                        // Decide after trying the other season numbering (below).
+                        retryItems.add(RetryItem(key, hist, item, title, b.counts[key] ?: 0))
+                    } else {
+                        unmatched.addAll(hist)
+                        titles[title] = (titles[title] ?: 0) + hist.size
+                        runNames[title] = (runNames[title] ?: 0) + hist.size
+                    }
                 } else {
                     synced.addAll(hist)
+                    sent[title] = (sent[title] ?: 0) + (b.counts[key] ?: 1)
                 }
             }
             Store.saveSynced(synced)
@@ -531,12 +608,94 @@ object SyncEngine {
             }
         }
 
+        // Step 4: shows Simkl could not match get one more try with the other season numbering.
+        val rescuedNames = ArrayList<String>()
+        if (!dryRun && !stoppedEarly && retryItems.isNotEmpty()) {
+            log("Retrying ${retryItems.size} unmatched show part(s) with the other season numbering...")
+            var i = 0
+            var rounds = 0
+            while (i < retryItems.size) {
+                checkStop()
+                val group = ArrayList<RetryItem>()
+                var eps = 0
+                while (i < retryItems.size && (group.isEmpty() || eps + retryItems[i].eps <= 600)) {
+                    group.add(retryItems[i])
+                    eps += retryItems[i].eps
+                    i++
+                }
+                val arr = JSONArray()
+                val idx = HashMap<String, String>()
+                for (ri in group) {
+                    val copy = JSONObject(ri.item.toString())
+                    if (copy.has("use_tvdb_anime_seasons")) {
+                        copy.remove("use_tvdb_anime_seasons")
+                    } else {
+                        copy.put("use_tvdb_anime_seasons", true)
+                    }
+                    arr.put(copy)
+                    val ids = copy.optJSONObject("ids")
+                    if (ids != null) {
+                        val ks = ids.keys()
+                        while (ks.hasNext()) {
+                            val k = ks.next()
+                            val v = jstr(ids, k)
+                            if (v != null) idx["show|$k|$v"] = ri.key
+                        }
+                    }
+                }
+                val payload = JSONObject()
+                payload.put("shows", arr)
+                val sendStart = System.currentTimeMillis()
+                val r2 = Simkl.postHistory(payload)
+                Diag.sendMs = Diag.sendMs + (System.currentTimeMillis() - sendStart)
+                val o2 = r2.obj()
+                if ((r2.status != 200 && r2.status != 201) || o2 == null) {
+                    throw SyncError("Simkl returned ${r2.status}: ${r2.body.take(200)}")
+                }
+                val added2 = o2.optJSONObject("added")
+                movies += added2?.optInt("movies", 0) ?: 0
+                episodes += added2?.optInt("episodes", 0) ?: 0
+                val f2 = failedKeys(o2, idx)
+                for (ri in group) {
+                    if (f2.keys.contains(ri.key)) {
+                        unmatched.addAll(ri.hist)
+                        titles[ri.title] = (titles[ri.title] ?: 0) + ri.hist.size
+                        runNames[ri.title] = (runNames[ri.title] ?: 0) + ri.hist.size
+                    } else {
+                        synced.addAll(ri.hist)
+                        overrides.add(ri.key)
+                        rescuedNames.add(ri.title)
+                        sent[ri.title] = (sent[ri.title] ?: 0) + ri.eps
+                    }
+                }
+                Store.saveSynced(synced)
+                Store.saveUnmatched(unmatched)
+                Store.saveUnmatchedTitles(titles)
+                Store.saveOverrides(overrides)
+                rounds++
+                val left2 = r2.header("x-ratelimit-remaining")?.toIntOrNull()
+                if (left2 != null) lastLeft = left2
+                log("Retry $rounds: ${group.size} show part(s) sent with the other numbering")
+                if (left2 != null && left2 <= 2 && i < retryItems.size) {
+                    log("Stopping early: Simkl's daily request limit is almost used up. Progress is saved.")
+                    stoppedEarly = true
+                    break
+                }
+            }
+            val fixed = rescuedNames.distinct()
+            Diag.rescued = fixed.size
+            if (fixed.isNotEmpty()) {
+                log("Fixed ${fixed.size} show(s) by switching the season numbering: " + fixed.take(10).joinToString(", "))
+                log("Please spot-check one of them on Simkl. Turn this off in Settings if episodes look wrong.")
+            }
+        }
+
         if (skipped > 0) log("$skipped play(s) had no usable date or ids and were skipped.")
         if (runNames.isNotEmpty()) {
-            val top = runNames.entries.sortedByDescending { it.value }.take(10)
+            val topNames = top(runNames).take(10)
             log(
-                "Simkl could not match ${runNames.size} title(s): " + top.joinToString(", ") { it.key } +
-                    (if (runNames.size > top.size) ", ..." else "")
+                "Simkl could not match ${runNames.size} title(s): " + topNames.joinToString(", ") { it.first } +
+                    (if (runNames.size > topNames.size) ", ..." else "")
             )
             log("They are not re-sent on every sync. See Settings > Unmatched titles.")
         }
@@ -544,7 +703,15 @@ object SyncEngine {
 
         var message = "Nothing to send"
         if (dryRun) {
-            log("Preview done: would send about $movies movies and $episodes episodes. Nothing was changed or saved.")
+            val list = top(preview)
+            log("Preview: $movies movies and $episodes episodes in ${list.size} titles would be sent. Nothing is changed or saved.")
+            for (e in list.take(40)) log("    ${e.first} - ${e.second}")
+            if (list.size > 40) log("    ... and ${list.size - 40} more titles")
+            if (fresh.isNotEmpty()) {
+                val first = normTs(jstr(fresh[0], "watched_at")) ?: "?"
+                val last = normTs(jstr(fresh[fresh.size - 1], "watched_at")) ?: "?"
+                log("    Watch dates: $first to $last")
+            }
             message = "Preview: $movies movies, $episodes episodes"
         } else {
             if (!stoppedEarly) {
@@ -570,11 +737,179 @@ object SyncEngine {
             }
         }
         logRequests()
-        val unmatchedList = runNames.entries.sortedByDescending { it.value }.map { Pair(it.key, it.value) }
         return SyncResult(
             true, message, movies, episodes,
-            read = entries.size, toSend = fresh.size, unmatched = unmatchedList,
-            simklLeft = lastLeft, nothingNew = fresh.isEmpty()
+            read = entries.size, toSend = fresh.size, unmatched = top(runNames),
+            simklLeft = lastLeft, nothingNew = fresh.isEmpty(), sent = top(sent), rescued = rescuedNames.distinct()
+        )
+    }
+
+    // ---------------- Verify ----------------
+
+    /** Ids for a lookup. The array has no type, so the ambiguous TMDB id is only a last resort (with a type). */
+    private fun verifyItem(ids: JSONObject?, title: String?, year: Int, isMovie: Boolean): JSONObject {
+        val out = JSONObject()
+        val idObj = JSONObject()
+        val imdb = jstr(ids, "imdb")
+        val tvdb = jstr(ids, "tvdb")
+        val tmdb = jstr(ids, "tmdb")
+        if (imdb != null) idObj.put("imdb", imdb)
+        if (!isMovie && tvdb != null && tvdb != "0") idObj.put("tvdb", tvdb)
+        if (idObj.length() == 0 && tmdb != null && tmdb != "0") {
+            idObj.put("tmdb", tmdb)
+            out.put("type", if (isMovie) "movie" else "show")
+        }
+        if (idObj.length() > 0) {
+            out.put("ids", idObj)
+        } else if (!title.isNullOrEmpty()) {
+            out.put("title", title)
+            if (year > 0) out.put("year", year)
+        }
+        return out
+    }
+
+    private fun doVerify(): SyncResult {
+        if (Store.traktClientId.isEmpty() || Store.simklClientId.isEmpty()) {
+            throw SyncError("Fill in and save the Trakt and Simkl Client IDs first (Settings, at the bottom).")
+        }
+        Guard.traktReads.set(0)
+        Simkl.posts.set(0)
+        progressDone = 0
+        progressTotal = 0
+        Diag.mode = "verify"
+        log("Verify: comparing what Trakt says you watched with what Simkl has. Nothing is changed.")
+
+        checkStop()
+        val tMovies = Trakt.watchedMovies()
+        checkStop()
+        val tShows = Trakt.watchedShows()
+        log("Trakt: ${tMovies.length()} watched movies, ${tShows.length()} watched shows.")
+
+        val all = ArrayList<VerifyItem>()
+        var movieCount = 0
+        for (i in 0 until tMovies.length()) {
+            val m = tMovies.optJSONObject(i)?.optJSONObject("movie") ?: continue
+            val title = jstr(m, "title")
+            val year = m.optInt("year", 0)
+            all.add(VerifyItem(labelOf(title, year), true, 1, verifyItem(m.optJSONObject("ids"), title, year, true)))
+            movieCount++
+        }
+        var showCount = 0
+        for (i in 0 until tShows.length()) {
+            val entry = tShows.optJSONObject(i) ?: continue
+            val s = entry.optJSONObject("show") ?: continue
+            var eps = 0
+            val seasons = entry.optJSONArray("seasons")
+            if (seasons != null) {
+                for (j in 0 until seasons.length()) {
+                    val se = seasons.optJSONObject(j) ?: continue
+                    if (se.optInt("number", 0) > 0) eps += se.optJSONArray("episodes")?.length() ?: 0
+                }
+            }
+            if (eps == 0) continue // only specials watched: nothing to compare
+            val title = jstr(s, "title")
+            val year = s.optInt("year", 0)
+            all.add(VerifyItem(labelOf(title, year), false, eps, verifyItem(s.optJSONObject("ids"), title, year, false)))
+            showCount++
+        }
+
+        val total = (all.size + 99) / 100
+        progressTotal = total
+        log("Checking ${all.size} titles on Simkl in $total request(s)...")
+        var moviesOnSimkl = 0
+        var showsOk = 0
+        var showsPartial = 0
+        var showsMissing = 0
+        var epsTrakt = 0
+        var epsCovered = 0
+        var unchecked = 0
+        var lastLeft: Int? = null
+        var stopped = false
+        val gaps = ArrayList<Pair<String, Int>>()
+        val missingMovies = ArrayList<String>()
+        var i = 0
+        var n = 0
+        while (i < all.size) {
+            checkStop()
+            val chunk = all.subList(i, minOf(i + 100, all.size))
+            i += 100
+            n++
+            val arr = JSONArray()
+            for (v in chunk) arr.put(v.json)
+            val sendStart = System.currentTimeMillis()
+            val r = Simkl.lookupWatched(arr)
+            Diag.sendMs = Diag.sendMs + (System.currentTimeMillis() - sendStart)
+            val res = r.arr()
+            if (r.status != 200 || res == null || res.length() != chunk.size) {
+                log("Batch $n/$total: unexpected answer from Simkl (${r.status}); ${chunk.size} titles not checked.")
+                unchecked += chunk.size
+                progressDone = n
+                continue
+            }
+            for (k in chunk.indices) {
+                val v = chunk[k]
+                val e = res.optJSONObject(k)
+                val result = e?.opt("result")
+                val found = result == true
+                val notMatched = result == "not_found"
+                if (v.isMovie) {
+                    if (found) moviesOnSimkl++ else missingMovies.add(v.label + (if (notMatched) " (not matched)" else ""))
+                } else {
+                    epsTrakt += v.traktEps
+                    val have = if (found) (e?.optInt("episodes_watched", 0) ?: 0) else 0
+                    val covered = minOf(have, v.traktEps)
+                    epsCovered += covered
+                    val gap = v.traktEps - covered
+                    if (gap <= 0) {
+                        showsOk++
+                    } else {
+                        if (covered == 0) showsMissing++ else showsPartial++
+                        gaps.add(Pair(v.label + (if (notMatched) " (not matched)" else ""), gap))
+                    }
+                }
+            }
+            progressDone = n
+            val left = r.header("x-ratelimit-remaining")?.toIntOrNull()
+            if (left != null) lastLeft = left
+            log("Batch $n/$total checked" + (if (left != null) " ($left Simkl requests left today)" else ""))
+            if (left != null && left <= 2 && i < all.size) {
+                log("Stopping early: Simkl's daily request limit is almost used up.")
+                stopped = true
+                break
+            }
+        }
+
+        val missingEps = epsTrakt - epsCovered
+        val sb = StringBuilder()
+        sb.append("Movies: ").append(moviesOnSimkl).append(" of ").append(movieCount).append(" are on Simkl")
+        sb.append(" (").append(missingMovies.size).append(" missing)\n")
+        sb.append("Shows: ").append(showsOk).append(" complete, ").append(showsPartial).append(" partly watched, ")
+        sb.append(showsMissing).append(" missing (of ").append(showCount).append(")\n")
+        sb.append("Episodes: ").append(epsCovered).append(" of ").append(epsTrakt).append(" on Simkl")
+        sb.append(" (").append(missingEps).append(" missing)\n")
+        if (gaps.isNotEmpty()) {
+            sb.append("\nBiggest gaps:\n")
+            for (g in gaps.sortedByDescending { it.second }.take(15)) {
+                sb.append("\u2022 ").append(g.first).append(" - ").append(g.second).append(" episodes\n")
+            }
+            if (gaps.size > 15) sb.append("and ").append(gaps.size - 15).append(" more shows\n")
+        }
+        if (missingMovies.isNotEmpty()) {
+            sb.append("\nMovies missing on Simkl:\n")
+            for (m in missingMovies.take(10)) sb.append("\u2022 ").append(m).append("\n")
+            if (missingMovies.size > 10) sb.append("and ").append(missingMovies.size - 10).append(" more\n")
+        }
+        if (unchecked > 0) sb.append("\n").append(unchecked).append(" titles could not be checked.\n")
+        if (stopped) sb.append("\nStopped early at Simkl's daily limit, so this is only part of your library.\n")
+        sb.append("\nDifferences can come from unmatched titles (Settings > Unmatched titles), specials, or anime numbering.")
+        val text = sb.toString().trim()
+        Store.saveVerify(text)
+        for (line in text.split("\n")) log(line)
+        logRequests()
+        val message = "Verify: $missingEps episodes and ${missingMovies.size} movies missing on Simkl"
+        return SyncResult(
+            !stopped, message, missingMovies.size, missingEps,
+            simklLeft = lastLeft, detail = text
         )
     }
 }

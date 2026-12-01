@@ -1,5 +1,6 @@
 package com.orewa.traktsimklsync
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -74,11 +75,12 @@ object Simkl {
         return Pair(id, jstr(acc, "type") ?: "")
     }
 
-    fun postHistory(body: JSONObject): Resp {
+    /** One Simkl POST with the required parameters, 1-per-second pacing, token renewal and limit handling. */
+    private fun postApi(path: String, extraQuery: String, body: Any): Resp {
         for (attempt in 0..1) {
             val token = ensureToken(attempt == 1)
-            val url = BASE + "/sync/history?client_id=" + Net.enc(Store.simklClientId) +
-                "&app-name=" + Net.APP_NAME + "&app-version=" + Net.APP_VERSION
+            val url = BASE + path + "?client_id=" + Net.enc(Store.simklClientId) +
+                "&app-name=" + Net.APP_NAME + "&app-version=" + Net.APP_VERSION + extraQuery
             SyncEngine.checkStop()
             pace()
             posts.incrementAndGet()
@@ -99,4 +101,9 @@ object Simkl {
         }
         throw SyncError("Simkl rejected the login. Tap 'Connect Simkl' again.")
     }
+
+    fun postHistory(body: JSONObject): Resp = postApi("/sync/history", "", body)
+
+    /** Looks up watched status for up to 100 titles (Verify). Totals only, no per-episode detail. */
+    fun lookupWatched(items: JSONArray): Resp = postApi("/sync/watched", "&extended=counters", items)
 }

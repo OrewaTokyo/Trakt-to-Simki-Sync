@@ -36,7 +36,8 @@ A debug-signed and a release-signed build can't update each other - uninstall fi
 The app never writes to your Trakt account. Every network request passes one check
 (`Guard` in `Net.kt`) before it is sent:
 
-- `api.trakt.tv`: only `GET /sync/history`, `GET /sync/last_activities` and `GET /users/settings` (reading). Anything else is blocked.
+- `api.trakt.tv`: only reads: `GET /sync/history`, `/sync/last_activities`, `/users/settings`, `/users/me/watched/movies` and
+  `/users/me/watched/shows`. Anything else is blocked.
 - `auth.trakt.tv`: only the sign-in calls (device code, device token, renew login).
 - Simkl, and your own Discord webhook (`POST /api/webhooks/...` only), are the only other places it may talk to.
 - Any other Trakt address, any non-https address and any unknown host is blocked.
@@ -77,6 +78,21 @@ in your Trakt account's connected apps.
   The log of the last sync is kept, so it is still there after Android closes the app.
 - **Encrypted storage.** Login tokens, the Trakt client secret and the webhook URL are encrypted with the Android Keystore.
 - **Account-switch safety.** If you connect a different Trakt or Simkl account, the sync memory is reset automatically.
+
+- **Anime auto-fix.** A show Simkl can't match is retried once with the other season numbering (the TVDB flag flipped).
+  If that works, the show is remembered and sent that way from now on. Reported in the log and on Discord so you can
+  spot-check it on Simkl. Turn it off in Settings if episodes ever land wrong.
+- **Better reports.** The Discord report lists the titles sent (with episode counts) and the shows fixed by the retry.
+  The preview lists every title that would be sent, with the watch-date range.
+- **Verify (Trakt vs Simkl).** Settings > Tools. Reads your Trakt watched movies and shows (2 read-only requests) and checks
+  each title on Simkl (100 per request). Shows complete / partly watched / missing, the biggest gaps, and missing movies.
+  The last result is kept and can be shared; it is also sent to Discord.
+- **Backup / restore.** Settings > Tools. Saves the sync memory (what was sent, unmatched titles, cache markers, options) to a
+  .json file you choose. No tokens, secrets or webhook. Restoring warns if it belongs to different accounts.
+- **Diagnostics.** Settings > Diagnostics. The app keeps `diagnostics.log` (events, every request's timing, errors, crashes,
+  why Android closed the app, background job starts/stops) and `perf.csv` (one row per run: durations, request counts,
+  memory, network, battery state). After a few days tap *Save diagnostics file* (one .zip) and send it for analysis.
+  It contains no tokens, keys or webhook, but it does list the titles Simkl couldn't match.
 
 ## API usage (follows the official Trakt and Simkl guidance)
 

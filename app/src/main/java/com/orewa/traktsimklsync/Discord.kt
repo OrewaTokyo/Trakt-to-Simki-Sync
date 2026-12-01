@@ -71,6 +71,18 @@ object Discord {
             fields.put(field("Not matched on Simkl (${r.unmatched.size})", sb.toString().trim(), false))
         }
 
+        if (r.sent.isNotEmpty()) {
+            val sb = StringBuilder()
+            for (u in r.sent.take(12)) {
+                sb.append("\u2022 ").append(u.first).append(" - ").append(u.second).append("\n")
+            }
+            if (r.sent.size > 12) sb.append("and ").append(r.sent.size - 12).append(" more titles")
+            fields.put(field("Sent to Simkl (${r.sent.size} titles)", sb.toString().trim(), false))
+        }
+        if (r.rescued.isNotEmpty()) {
+            fields.put(field("Fixed by switching season numbering", r.rescued.take(8).joinToString(", "), false))
+        }
+
         val footer = JSONObject()
         footer.put("text", "$source - took ${seconds}s")
         val e = JSONObject()
@@ -79,6 +91,16 @@ object Discord {
         e.put("color", color)
         e.put("fields", fields)
         e.put("footer", footer)
+        e.put("timestamp", nowIso())
+        return e
+    }
+
+    /** A plain report (used for the Verify result). */
+    fun textEmbed(title: String, text: String, good: Boolean): JSONObject {
+        val e = JSONObject()
+        e.put("title", cut(title, 256))
+        e.put("description", cut(text, 4000))
+        e.put("color", if (good) GREEN else AMBER)
         e.put("timestamp", nowIso())
         return e
     }

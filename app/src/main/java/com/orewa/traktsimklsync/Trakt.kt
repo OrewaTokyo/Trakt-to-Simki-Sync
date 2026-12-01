@@ -96,6 +96,12 @@ object Trakt {
         return "$m|$e"
     }
 
+    /** Everything you have watched, one entry per movie (Verify). Read-only. */
+    fun watchedMovies(): JSONArray = get("/users/me/watched/movies").arr() ?: JSONArray()
+
+    /** Everything you have watched, one entry per show with its watched episodes (Verify). Read-only. */
+    fun watchedShows(): JSONArray = get("/users/me/watched/shows").arr() ?: JSONArray()
+
     /** Every play in the account, all pages. Read-only. */
     fun history(startAt: String?, log: (String) -> Unit): List<JSONObject> {
         val out = ArrayList<JSONObject>()

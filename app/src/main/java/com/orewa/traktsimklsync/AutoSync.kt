@@ -6,10 +6,11 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 
 /** Schedules the "about once a day" background sync (a framework job, no extra libraries). */
 object AutoSync {
-    private const val JOB_ID = 7100
+    const val JOB_ID = 7100
 
     /** [reschedule] replaces an existing job (needed when an option such as Wi-Fi only changes). */
     fun apply(ctx: Context, reschedule: Boolean = false) {
@@ -41,10 +42,12 @@ object AutoSync {
 class AutoSyncJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Store.init(this)
+        Diag.init(this)
         val ready = Store.autoSync &&
             Store.traktAccess.isNotEmpty() &&
             Store.simklAccess.isNotEmpty() &&
             Store.traktCursor.isNotEmpty()
+        Diag.line("job", "onStartJob ready=$ready syncRunning=${SyncEngine.running}")
         if (!ready || SyncEngine.running) return false
         val started = SyncEngine.start(false, "Auto-sync") { r ->
             if (!r.ok) {
@@ -59,6 +62,8 @@ class AutoSyncJob : JobService() {
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
+        val why = if (Build.VERSION.SDK_INT >= 31) params.stopReason else -1
+        Diag.line("job", "onStopJob stopReason=$why")
         SyncEngine.cancel()
         return true
     }

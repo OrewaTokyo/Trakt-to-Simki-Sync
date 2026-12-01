@@ -37,7 +37,8 @@ fun nowSec(): Long = System.currentTimeMillis() / 1000
 /**
  * Read-only safeguard for Trakt. Every request in the app goes through Net.call, which runs this
  * check first, so nothing can write to or change a Trakt account:
- *  - api.trakt.tv: ONLY "GET /sync/history", "GET /sync/last_activities" and "GET /users/settings" (reading).
+ *  - api.trakt.tv: ONLY these reads: GET /sync/history, /sync/last_activities, /users/settings,
+ *    /users/me/watched/movies and /users/me/watched/shows.
  *  - auth.trakt.tv: ONLY the sign-in calls (device code, device token, token refresh).
  *  - any other Trakt address, any non-https address, and any unknown host is blocked.
  * Simkl, and your own Discord webhook (POST /api/webhooks/... only), are the only other places it may talk to.
@@ -53,7 +54,9 @@ object Guard {
         val path = u.path
         if (u.protocol != "https") throw SyncError("Blocked: only https requests are allowed.")
         if (host == "api.trakt.tv") {
-            if (m == "GET" && (path == "/sync/history" || path == "/sync/last_activities" || path == "/users/settings")) {
+            val readOnly = path == "/sync/history" || path == "/sync/last_activities" || path == "/users/settings" ||
+                path == "/users/me/watched/movies" || path == "/users/me/watched/shows"
+            if (m == "GET" && readOnly) {
                 traktReads.incrementAndGet()
                 return
             }
@@ -89,12 +92,13 @@ object Net {
         method: String,
         url: String,
         headers: Map<String, String> = emptyMap(),
-        json: JSONObject? = null,
+        json: Any? = null,
         formBody: String? = null,
         retries: Int = 4
     ): Resp {
         Guard.check(method, url)
         for (attempt in 0..retries) {
+            val t0 = System.nanoTime()
             val conn = URL(url).openConnection() as HttpURLConnection
             try {
                 conn.requestMethod = method
@@ -128,6 +132,7 @@ object Net {
                         hdrs[k.lowercase()] = v[0]
                     }
                 }
+                Diag.http(method, url, status, (System.nanoTime() - t0) / 1000000L, text.length, attempt, "")
                 // Simkl: a 429 naming a *_limit_exceeded error is the DAILY quota (hours away): never retry it.
                 // A bare 429 is the per-second burst limit (clears in ~1s). 400 RATE_LIMIT is the short
                 // per-user write lock. Trakt: honour Retry-After. Long waits are reported, not slept through.
@@ -146,6 +151,7 @@ object Net {
                 }
                 return Resp(status, text, hdrs)
             } catch (e: IOException) {
+                Diag.http(method, url, -1, (System.nanoTime() - t0) / 1000000L, 0, attempt, e.javaClass.simpleName)
                 // No internet: give up after one quick retry instead of waiting through every attempt.
                 val tries = if (e is java.net.UnknownHostException) 1 else retries
                 if (attempt < tries) {
