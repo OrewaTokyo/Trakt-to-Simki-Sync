@@ -63,6 +63,44 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Unit tests
+        id: tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --console=plain 2>&1 | tee test.log
+
+      - name: Test results
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, re
+          import xml.etree.ElementTree as ET
+          files = glob.glob("app/build/test-results/testDebugUnitTest/*.xml")
+          if not files:
+              print("TESTS DID NOT RUN (probably a compile error in the tests or the app). The APK build continues.")
+              for line in open("test.log", errors="replace"):
+                  if line.startswith("e: "):
+                      print(line.strip()[:300])
+          else:
+              total = failed = skipped = 0
+              bad = []
+              for f in files:
+                  root = ET.parse(f).getroot()
+                  for case in root.iter("testcase"):
+                      total += 1
+                      if case.find("failure") is not None or case.find("error") is not None:
+                          failed += 1
+                          bad.append(case.get("classname", "") + "." + case.get("name", ""))
+                      elif case.find("skipped") is not None:
+                          skipped += 1
+              print("Unit tests: %d run, %d failed, %d skipped" % (total, failed, skipped))
+              for b in bad:
+                  print("  FAILED: " + b)
+              if failed == 0:
+                  print("All unit tests passed.")
+          PY
+
       - name: Build
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
