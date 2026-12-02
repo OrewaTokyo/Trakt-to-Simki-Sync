@@ -273,7 +273,7 @@ class SyncResult(
 /** A part of a show that Simkl could not match, queued to be retried with the other season numbering. */
 private class RetryItem(val key: String, val hist: List<Long>, val item: JSONObject, val title: String, val eps: Int)
 
-private class VerifyItem(val label: String, val isMovie: Boolean, val traktEps: Int, val json: JSONObject)
+private class VerifyItem(val label: String, val isMovie: Boolean, val traktEps: Int, val json: JSONObject, val key: String)
 
 object SyncEngine {
     private val lock = Any()
@@ -372,6 +372,9 @@ object SyncEngine {
     /** Compares Trakt and Simkl. Changes nothing. */
     fun startVerify(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("verify", "Verify", onDone)
 
+    /** Re-sends the titles Verify found gaps in (reads the full Trakt history once). */
+    fun startRepair(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("repair", "Repair", onDone)
+
     private fun launch(kind: String, source: String, onDone: ((SyncResult) -> Unit)?): Boolean {
         synchronized(lock) {
             if (running) return false
@@ -388,8 +391,9 @@ object SyncEngine {
                 try {
                     result = when (kind) {
                         "verify" -> doVerify()
-                        "preview" -> doSync(true)
-                        else -> doSync(false)
+                        "preview" -> doSync(true, null)
+                        "repair" -> doSync(false, Store.loadGapKeys())
+                        else -> doSync(false, null)
                     }
                 } catch (e: StopRequested) {
                     log("Stopped. Progress is saved; tap Sync to continue where it left off.")
@@ -403,7 +407,7 @@ object SyncEngine {
                     Diag.error("run", e)
                     result = SyncResult(false, e.toString(), 0, 0)
                 }
-                if (kind == "sync") reportToDiscord(source, result, startedMs)
+                if (kind == "sync" || kind == "repair") reportToDiscord(source, result, startedMs)
                 if (kind == "verify") reportVerify(result)
                 Diag.endRun(source, result, Guard.traktReads.get(), Simkl.posts.get())
                 if (kind != "preview") Store.saveLastLog(text())
@@ -426,6 +430,15 @@ object SyncEngine {
             .sortedBy { normTs(jstr(it, "watched_at")) ?: "" }
     }
 
+    /** Same key format buildBatch uses: "movie:<trakt id>" or "show:<trakt id>". "" if the play has no id. */
+    private fun repairKey(e: JSONObject): String {
+        val type = jstr(e, "type")
+        val obj = if (type == "movie") e.optJSONObject("movie") else e.optJSONObject("show")
+        val ids = obj?.optJSONObject("ids")
+        val tid = jstr(ids, "trakt") ?: jstr(ids, "imdb") ?: return ""
+        return (if (type == "movie") "movie:" else "show:") + tid
+    }
+
     private fun logRequests() {
         log(
             "Requests this run: Trakt ${Guard.traktReads.get()} read(s), Simkl ${Simkl.posts.get()} write(s). " +
@@ -436,7 +449,8 @@ object SyncEngine {
     private fun top(m: Map<String, Int>): List<Pair<String, Int>> =
         m.entries.sortedByDescending { it.value }.map { Pair(it.key, it.value) }
 
-    private fun doSync(dryRun: Boolean): SyncResult {
+    private fun doSync(dryRun: Boolean, repair: Set<String>?): SyncResult {
+        val isRepair = repair != null
         if (Store.traktClientId.isEmpty() || Store.simklClientId.isEmpty()) {
             throw SyncError("Fill in and save the Trakt and Simkl Client IDs first (Settings, at the bottom).")
         }
@@ -478,51 +492,64 @@ object SyncEngine {
         val savedStamp = Store.traktHistoryStamp
         val cursor = Store.traktCursor
         var t0 = System.currentTimeMillis()
-        val stamp = Trakt.historyStamp()
-        Diag.stampMs = System.currentTimeMillis() - t0
-        if (stamp.isEmpty()) {
-            log("Trakt gave no 'last watched' marker, so the quick check is off (the date cache still works).")
-        }
-        if (cursor.isNotEmpty() && stamp.isNotEmpty() && stamp == savedStamp) {
-            Diag.mode = "nothing-new"
-            log("Nothing new on Trakt since your last sync (checked with 1 request).")
-            if (!dryRun) {
-                Store.lastSync = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
-                Store.lastMovies = 0L
-                Store.lastEpisodes = 0L
+        var stamp = ""
+        if (!isRepair) {
+            stamp = Trakt.historyStamp()
+            Diag.stampMs = System.currentTimeMillis() - t0
+            if (stamp.isEmpty()) {
+                log("Trakt gave no 'last watched' marker, so the quick check is off (the date cache still works).")
             }
-            logRequests()
-            return SyncResult(true, "Nothing new on Trakt since the last sync.", 0, 0, nothingNew = true)
+            if (cursor.isNotEmpty() && stamp.isNotEmpty() && stamp == savedStamp) {
+                Diag.mode = "nothing-new"
+                log("Nothing new on Trakt since your last sync (checked with 1 request).")
+                if (!dryRun) {
+                    Store.lastSync = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+                    Store.lastMovies = 0L
+                    Store.lastEpisodes = 0L
+                }
+                logRequests()
+                return SyncResult(true, "Nothing new on Trakt since the last sync.", 0, 0, nothingNew = true)
+            }
         }
 
         // Step 2: first sync reads everything once; later syncs read only plays since the cache marker.
         // A full read about once a week also catches plays added on Trakt with an old date.
         val deepCheckDue = nowSec() - Store.lastFullRead > 7L * 86400L
-        val incremental = cursor.isNotEmpty() && !deepCheckDue
-        var fullRead = !incremental
+        val incremental = !isRepair && cursor.isNotEmpty() && !deepCheckDue
+        var fullRead = !incremental && !isRepair
         t0 = System.currentTimeMillis()
         var entries: List<JSONObject>
-        if (incremental) {
-            Diag.mode = "incremental"
-            val since = shiftDays(cursor, -1)
-            log("Reading only plays since $since. Your full history is already remembered.")
-            entries = Trakt.history(since) { m -> log(m) }
-        } else if (cursor.isEmpty()) {
-            Diag.mode = "first"
-            log("First sync: reading your full Trakt history. It is remembered, so later syncs only read what is new.")
+        var fresh: List<JSONObject>
+        if (repair != null) {
+            Diag.mode = "repair"
+            log("Repair: reading your full Trakt history once, then re-sending the ${repair.size} title(s) Verify found gaps in.")
             entries = Trakt.history(null) { m -> log(m) }
+            fresh = entries
+                .filter { repair.contains(repairKey(it)) }
+                .sortedBy { normTs(jstr(it, "watched_at")) ?: "" }
         } else {
-            Diag.mode = "weekly"
-            log("Weekly deep check: reading your full Trakt history once to catch back-dated plays.")
-            entries = Trakt.history(null) { m -> log(m) }
-        }
-        var fresh = pick(entries, synced, unmatched)
-        if (incremental && fresh.isEmpty() && stamp.isNotEmpty() && stamp != savedStamp) {
-            Diag.mode = "fallback-full"
-            log("Trakt reports a change but no newer plays. Checking the full list once (back-dated plays)...")
-            entries = Trakt.history(null) { m -> log(m) }
+            if (incremental) {
+                Diag.mode = "incremental"
+                val since = shiftDays(cursor, -1)
+                log("Reading only plays since $since. Your full history is already remembered.")
+                entries = Trakt.history(since) { m -> log(m) }
+            } else if (cursor.isEmpty()) {
+                Diag.mode = "first"
+                log("First sync: reading your full Trakt history. It is remembered, so later syncs only read what is new.")
+                entries = Trakt.history(null) { m -> log(m) }
+            } else {
+                Diag.mode = "weekly"
+                log("Weekly deep check: reading your full Trakt history once to catch back-dated plays.")
+                entries = Trakt.history(null) { m -> log(m) }
+            }
             fresh = pick(entries, synced, unmatched)
-            fullRead = true
+            if (incremental && fresh.isEmpty() && stamp.isNotEmpty() && stamp != savedStamp) {
+                Diag.mode = "fallback-full"
+                log("Trakt reports a change but no newer plays. Checking the full list once (back-dated plays)...")
+                entries = Trakt.history(null) { m -> log(m) }
+                fresh = pick(entries, synced, unmatched)
+                fullRead = true
+            }
         }
         Diag.readMs = System.currentTimeMillis() - t0
         Diag.playsRead = entries.size
@@ -603,6 +630,8 @@ object SyncEngine {
                     }
                 } else {
                     synced.addAll(hist)
+                    unmatched.removeAll(hist)
+                    if (isRepair) titles.remove(title)
                     sent[title] = (sent[title] ?: 0) + (b.counts[key] ?: 1)
                 }
             }
@@ -678,6 +707,8 @@ object SyncEngine {
                         runNames[ri.title] = (runNames[ri.title] ?: 0) + ri.hist.size
                     } else {
                         synced.addAll(ri.hist)
+                        unmatched.removeAll(ri.hist)
+                        if (isRepair) titles.remove(ri.title)
                         overrides.add(ri.key)
                         rescuedNames.add(ri.title)
                         sent[ri.title] = (sent[ri.title] ?: 0) + ri.eps
@@ -729,7 +760,7 @@ object SyncEngine {
             }
             message = "Preview: $movies movies, $episodes episodes"
         } else {
-            if (!stoppedEarly) {
+            if (!stoppedEarly && !isRepair) {
                 // Sync cache: remember how far we have read so the next sync only asks for newer plays.
                 if (fullRead) Store.lastFullRead = nowSec()
                 if (stamp.isNotEmpty()) Store.traktHistoryStamp = stamp
@@ -738,15 +769,22 @@ object SyncEngine {
                     Store.traktCursor = if (old.isNotEmpty() && old > newest) old else newest
                 }
             }
-            Store.lastSync = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
-            Store.lastMovies = movies.toLong()
-            Store.lastEpisodes = episodes.toLong()
+            if (isRepair) {
+                if (!stoppedEarly) Store.saveGapKeys(emptySet())
+                log("Repair done. Run Verify again to check the result.")
+            } else {
+                Store.lastSync = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+                Store.lastMovies = movies.toLong()
+                Store.lastEpisodes = episodes.toLong()
+            }
             log("Done. Simkl added $movies movies and $episodes episodes.")
             if (movies + episodes == 0 && fresh.isNotEmpty()) {
                 log("Note: Simkl ignores plays already marked watched, so their existing dates are kept.")
             }
             message = if (stoppedEarly) {
                 "Stopped early at Simkl's daily limit: $movies movies, $episodes episodes sent"
+            } else if (isRepair) {
+                "Repair: $movies movies and $episodes episodes added"
             } else {
                 "$movies movies and $episodes episodes added"
             }
@@ -806,7 +844,9 @@ object SyncEngine {
             val m = tMovies.optJSONObject(i)?.optJSONObject("movie") ?: continue
             val title = jstr(m, "title")
             val year = m.optInt("year", 0)
-            all.add(VerifyItem(labelOf(title, year), true, 1, verifyItem(m.optJSONObject("ids"), title, year, true)))
+            val mIds = m.optJSONObject("ids")
+            val mTid = jstr(mIds, "trakt") ?: jstr(mIds, "imdb") ?: ""
+            all.add(VerifyItem(labelOf(title, year), true, 1, verifyItem(mIds, title, year, true), "movie:$mTid"))
             movieCount++
         }
         var showCount = 0
@@ -824,7 +864,9 @@ object SyncEngine {
             if (eps == 0) continue // only specials watched: nothing to compare
             val title = jstr(s, "title")
             val year = s.optInt("year", 0)
-            all.add(VerifyItem(labelOf(title, year), false, eps, verifyItem(s.optJSONObject("ids"), title, year, false)))
+            val sIds = s.optJSONObject("ids")
+            val sTid = jstr(sIds, "trakt") ?: jstr(sIds, "imdb") ?: ""
+            all.add(VerifyItem(labelOf(title, year), false, eps, verifyItem(sIds, title, year, false), "show:$sTid"))
             showCount++
         }
 
@@ -842,6 +884,7 @@ object SyncEngine {
         var stopped = false
         val gaps = ArrayList<Pair<String, Int>>()
         val missingMovies = ArrayList<String>()
+        val gapKeys = HashSet<String>()
         var i = 0
         var n = 0
         while (i < all.size) {
@@ -868,7 +911,12 @@ object SyncEngine {
                 val found = result == true
                 val notMatched = result == "not_found"
                 if (v.isMovie) {
-                    if (found) moviesOnSimkl++ else missingMovies.add(v.label + (if (notMatched) " (not matched)" else ""))
+                    if (found) {
+                        moviesOnSimkl++
+                    } else {
+                        missingMovies.add(v.label + (if (notMatched) " (not matched)" else ""))
+                        if (!v.key.endsWith(":")) gapKeys.add(v.key)
+                    }
                 } else {
                     epsTrakt += v.traktEps
                     val have = if (found) (e?.optInt("episodes_watched", 0) ?: 0) else 0
@@ -880,6 +928,7 @@ object SyncEngine {
                     } else {
                         if (covered == 0) showsMissing++ else showsPartial++
                         gaps.add(Pair(v.label + (if (notMatched) " (not matched)" else ""), gap))
+                        if (!v.key.endsWith(":")) gapKeys.add(v.key)
                     }
                 }
             }
@@ -917,8 +966,12 @@ object SyncEngine {
         if (unchecked > 0) sb.append("\n").append(unchecked).append(" titles could not be checked.\n")
         if (stopped) sb.append("\nStopped early at Simkl's daily limit, so this is only part of your library.\n")
         sb.append("\nDifferences can come from unmatched titles (Settings > Unmatched titles), specials, or anime numbering.")
+        if (gapKeys.isNotEmpty()) {
+            sb.append("\n\nTools > Fix gaps re-sends these ").append(gapKeys.size).append(" titles.")
+        }
         val text = sb.toString().trim()
         Store.saveVerify(text)
+        Store.saveGapKeys(gapKeys)
         for (line in text.split("\n")) log(line)
         logRequests()
         val message = "Verify: $missingEps episodes and ${missingMovies.size} movies missing on Simkl"

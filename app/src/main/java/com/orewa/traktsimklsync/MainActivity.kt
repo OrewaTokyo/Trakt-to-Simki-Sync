@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -63,6 +64,8 @@ class MainActivity : Activity() {
         private const val REQ_BACKUP = 201
         private const val REQ_RESTORE = 202
         private const val REQ_DIAG = 203
+        const val ACTION_SYNC_NOW = "com.orewa.traktsimklsync.SYNC_NOW"
+        const val ACTION_PREVIEW = "com.orewa.traktsimklsync.PREVIEW"
         private const val STATE_TAB = "tab"
         private const val K_PRIMARY = 0
         private const val K_TONAL = 1
@@ -82,6 +85,7 @@ class MainActivity : Activity() {
     private var accentFg = 0
     private var okColor = 0
     private var errColor = 0
+    private var warnColor = 0
     private var logBg = 0
     private var logFg = 0
     private var ripple = 0
@@ -131,6 +135,9 @@ class MainActivity : Activity() {
     private lateinit var logEmpty: TextView
 
     // Tools tab
+    private lateinit var doctorBtn: Button
+    private lateinit var doctorBox: LinearLayout
+    private lateinit var fixGapsBtn: Button
     private lateinit var verifyBtn: Button
     private lateinit var lastVerifyBtn: Button
     private lateinit var unmatchedBtn: Button
@@ -365,6 +372,7 @@ class MainActivity : Activity() {
         accentFg = pick("#FFFFFF", "#0E1022")
         okColor = pick("#17803D", "#5FD38D")
         errColor = pick("#C62828", "#FF8A80")
+        warnColor = pick("#B26A00", "#FFC857")
         logBg = pick("#16161C", "#0A0A0C")
         logFg = pick("#E6E6EA", "#D6D6DC")
         ripple = if (isNight()) 0x33FFFFFF else 0x22000000
@@ -419,6 +427,7 @@ class MainActivity : Activity() {
 
         selectTab(tab)
         render()
+        if (savedInstanceState == null) handleIntent(intent)
     }
 
     private fun buildSyncTab() {
@@ -517,6 +526,19 @@ class MainActivity : Activity() {
         val body = newPage()
         body.addView(text("Tools", 26f, fg, true))
 
+        body.addView(sectionLabel("Health"))
+        val doctor = card()
+        doctor.addView(cardTitle("Doctor"))
+        doctor.addView(
+            cardText("Checks your logins, keys, permissions, battery limits and the daily job, and offers a one-tap fix for each problem. Uses 2 small requests.")
+        )
+        doctorBtn = btn("Run checks", K_PRIMARY) { runDoctor() }
+        doctor.addView(doctorBtn)
+        doctorBox = LinearLayout(this)
+        doctorBox.orientation = LinearLayout.VERTICAL
+        doctor.addView(doctorBox, lp(8, 0))
+        body.addView(doctor, lp(0, 12))
+
         body.addView(sectionLabel("Check"))
         val verify = card()
         verify.addView(cardTitle("Verify"))
@@ -524,6 +546,8 @@ class MainActivity : Activity() {
         verifyBtn = btn("Run verify", K_PRIMARY) { onVerify() }
         lastVerifyBtn = btn("Last result", K_TONAL) { showVerify() }
         verify.addView(rowOf(verifyBtn, lastVerifyBtn))
+        fixGapsBtn = btn("Fix gaps", K_TONAL) { onFixGaps() }
+        verify.addView(fixGapsBtn, lp(8, 0))
         body.addView(verify, lp(0, 12))
 
         body.addView(sectionLabel("Titles"))
@@ -977,6 +1001,141 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** Home-screen shortcuts ("Sync now" / "Preview") arrive here. */
+    private fun handleIntent(i: Intent?) {
+        if (i == null) return
+        val action = i.action
+        if (action != ACTION_SYNC_NOW && action != ACTION_PREVIEW) return
+        i.action = null
+        if (Store.traktAccess.isEmpty() || Store.simklAccess.isEmpty()) {
+            toast("Connect Trakt and Simkl first.")
+            selectTab(3)
+            return
+        }
+        if (SyncEngine.running) {
+            toast("A sync is already running.")
+            return
+        }
+        startSync(action == ACTION_PREVIEW)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun openBatterySettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        } catch (e: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            } catch (e2: Exception) {
+                toast("Open Android Settings > Battery and allow unrestricted use for this app.")
+            }
+        }
+    }
+
+    private fun doctorActions(): DoctorActions = DoctorActions(
+        openKeys = {
+            keysOpen = true
+            selectTab(3)
+            render()
+        },
+        reconnect = { svc ->
+            selectTab(3)
+            onConnect(svc)
+        },
+        askNotifications = { askNotifications() },
+        openBatterySettings = { openBatterySettings() },
+        rescheduleJob = {
+            AutoSync.apply(this, true)
+            toast("Auto-sync rescheduled.")
+            runDoctor()
+        },
+        sendDiscordTest = { sendTestReport() },
+        saveDiagnostics = {
+            pickSave("trakt-simkl-diagnostics-" + stampName(true) + ".zip", "application/zip", REQ_DIAG)
+        }
+    )
+
+    private fun runDoctor() {
+        saveKeys()
+        doctorBox.removeAllViews()
+        doctorBox.addView(text("Checking...", 13f, muted, false), lp(8, 0))
+        enable(doctorBtn, false)
+        Thread {
+            val checks = try {
+                Doctor.run(this, doctorActions())
+            } catch (e: Exception) {
+                listOf(Check("Doctor", Check.BAD, "The check itself failed: " + (e.message ?: e.toString())))
+            }
+            runOnUiThread {
+                showChecks(checks)
+                enable(doctorBtn, !SyncEngine.running)
+            }
+        }.start()
+    }
+
+    private fun showChecks(list: List<Check>) {
+        doctorBox.removeAllViews()
+        var first = true
+        for (c in list) {
+            val color = if (c.level == Check.OK) {
+                okColor
+            } else if (c.level == Check.WARN) {
+                warnColor
+            } else if (c.level == Check.BAD) {
+                errColor
+            } else {
+                muted
+            }
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            val dot = text("\u25CF", 14f, color, true)
+            dot.setPadding(0, dp(2), dp(10), 0)
+            row.addView(dot)
+            val col = LinearLayout(this)
+            col.orientation = LinearLayout.VERTICAL
+            col.addView(text(c.title, 14f, fg, true))
+            col.addView(text(c.detail, 13f, muted, false))
+            val fix = c.fix
+            if (fix != null) {
+                val label = if (c.fixLabel.isEmpty()) "Fix" else c.fixLabel
+                val b = btn(label, K_TONAL) { fix() }
+                val bp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                bp.topMargin = dp(6)
+                col.addView(b, bp)
+            }
+            row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            doctorBox.addView(row, lp(if (first) 8 else 12, 0))
+            first = false
+        }
+    }
+
+    private fun onFixGaps() {
+        val n = Store.gapCount
+        confirm(
+            "Re-send the $n title(s) Verify found gaps in? This reads your full Trakt history once (about 15 Trakt requests) " +
+                "and sends only those titles to Simkl.",
+            "Fix gaps"
+        ) {
+            saveKeys()
+            askNotifications()
+            startingUntil = System.currentTimeMillis() + 4000L
+            try {
+                SyncService.start(this, false, "repair", "Repair")
+            } catch (e: Exception) {
+                toast("Could not start the background service; repairing inside the app instead.")
+                SyncEngine.startRepair()
+            }
+            ui.postDelayed({ render() }, 4200L)
+            selectTab(1)
+            render()
+        }
+    }
+
     private fun onConnect(svc: String) {
         saveKeys()
         val err = Auth.start(svc)
@@ -1075,6 +1234,8 @@ class MainActivity : Activity() {
             "Connect your accounts"
         } else if (running && kind == "verify") {
             "Verifying..."
+        } else if (running && kind == "repair") {
+            "Repairing..."
         } else if (running && kind == "preview") {
             "Previewing..."
         } else if (running) {
@@ -1133,6 +1294,9 @@ class MainActivity : Activity() {
         logEmpty.visibility = if (logView.text.isEmpty()) View.VISIBLE else View.GONE
 
         // tools tab
+        enable(doctorBtn, !running)
+        fixGapsBtn.text = if (Store.gapCount > 0L) "Fix gaps (" + Store.gapCount + ")" else "Fix gaps"
+        enable(fixGapsBtn, !running && ready && Store.gapCount > 0L)
         enable(verifyBtn, !running && ready)
         enable(lastVerifyBtn, Store.hasVerify)
         enable(unmatchedBtn, Store.unmatchedTitleCount > 0L)

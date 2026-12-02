@@ -330,6 +330,28 @@ object Diag {
         }
     }
 
+    /** Crashes and forced closes found in the saved logs (newest last, at most 5). */
+    fun recentProblems(): List<String> {
+        val d = dir ?: return emptyList()
+        val out = ArrayList<String>()
+        try {
+            for (name in listOf("diagnostics.1.log", "diagnostics.log")) {
+                val f = File(d, name)
+                if (!f.exists()) continue
+                for (l in f.readLines().takeLast(4000)) {
+                    val bad = l.contains("[CRASH]") ||
+                        (l.contains("[exit] ") &&
+                            (l.contains("reason=LOW_MEMORY") || l.contains("reason=ANR") ||
+                                l.contains("reason=CRASH") || l.contains("reason=EXCESSIVE_RESOURCE_USAGE")))
+                    if (bad) out.add(if (l.length > 150) l.substring(0, 147) + "..." else l)
+                }
+            }
+        } catch (e: Exception) {
+            // ignore
+        }
+        return out.takeLast(5)
+    }
+
     // ---------------- export ----------------
     fun reportText(): String {
         val c = appCtx

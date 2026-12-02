@@ -55,6 +55,7 @@ class AutoSyncJob : JobService() {
             } else if (r.movies + r.episodes > 0) {
                 Notifier.result(this, "Auto-sync", r.message)
             }
+            SyncWidget.refreshAll(this)
             // Retry soon only for temporary problems such as no internet.
             jobFinished(params, !r.ok && r.transient)
         }

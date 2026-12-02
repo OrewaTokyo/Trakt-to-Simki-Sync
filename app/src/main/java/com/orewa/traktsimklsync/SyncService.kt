@@ -18,12 +18,17 @@ class SyncService : Service() {
         const val ACTION_START = "com.orewa.traktsimklsync.START"
         const val ACTION_STOP = "com.orewa.traktsimklsync.STOP"
         const val EXTRA_PREVIEW = "preview"
+        const val EXTRA_MODE = "mode"
+        const val EXTRA_SOURCE = "source"
         private const val NOTIF_ID = 41
 
-        fun start(ctx: Context, preview: Boolean) {
+        /** [mode] is "sync" or "repair". [source] is the label shown in the Discord report. */
+        fun start(ctx: Context, preview: Boolean, mode: String = "sync", source: String = "Manual") {
             val i = Intent(ctx, SyncService::class.java)
             i.action = ACTION_START
             i.putExtra(EXTRA_PREVIEW, preview)
+            i.putExtra(EXTRA_MODE, mode)
+            i.putExtra(EXTRA_SOURCE, source)
             if (Build.VERSION.SDK_INT >= 26) {
                 ctx.startForegroundService(i)
             } else {
@@ -62,8 +67,15 @@ class SyncService : Service() {
         wake = w
 
         previewRun = intent?.getBooleanExtra(EXTRA_PREVIEW, false) ?: false
+        val mode = intent?.getStringExtra(EXTRA_MODE) ?: "sync"
+        val source = intent?.getStringExtra(EXTRA_SOURCE) ?: "Manual"
         SyncEngine.addListener(listener)
-        val started = SyncEngine.start(previewRun, "Manual") { r -> finish(r) }
+        SyncWidget.refreshAll(this)
+        val started = if (mode == "repair") {
+            SyncEngine.startRepair { r -> finish(r) }
+        } else {
+            SyncEngine.start(previewRun, source) { r -> finish(r) }
+        }
         if (!started) {
             // Another sync is already running (for example the daily auto-sync). Nothing to do here.
             cleanup()
@@ -79,6 +91,7 @@ class SyncService : Service() {
             val n = Notifier.progress(this, SyncEngine.lastLine(), SyncEngine.progressDone, SyncEngine.progressTotal)
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(NOTIF_ID, n)
+            SyncWidget.refreshAll(this)
         } catch (e: Exception) {
             // ignore
         }
@@ -98,6 +111,7 @@ class SyncService : Service() {
 
     private fun cleanup() {
         SyncEngine.removeListener(listener)
+        SyncWidget.refreshAll(this)
         val w = wake
         if (w != null && w.isHeld) w.release()
         wake = null

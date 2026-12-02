@@ -234,6 +234,7 @@ object Store {
         }
     }
 
+    private fun gapsFile(): File = File(idsFile.parentFile, "verify_gaps.txt")
     private fun overridesFile(): File = File(idsFile.parentFile, "numbering_overrides.txt")
     private fun verifyFile(): File = File(idsFile.parentFile, "last_verify.txt")
 
@@ -259,6 +260,34 @@ object Store {
             // not essential
         }
     }
+
+    /** Titles Verify found gaps in ("movie:<trakt id>" / "show:<trakt id>"), for the one-tap repair. */
+    fun loadGapKeys(): HashSet<String> {
+        val s = HashSet<String>()
+        val f = gapsFile()
+        if (f.exists()) {
+            f.forEachLine { line ->
+                val v = line.trim()
+                if (v.isNotEmpty()) {
+                    s.add(v)
+                }
+            }
+        }
+        return s
+    }
+
+    fun saveGapKeys(s: Set<String>) {
+        try {
+            gapsFile().writeText(s.joinToString("\n"))
+        } catch (e: Exception) {
+            // not essential
+        }
+        gapCount = s.size.toLong()
+    }
+
+    var gapCount: Long
+        get() = gl("gap_count")
+        set(v) = pl("gap_count", v)
 
     /** True once a Verify result has been saved. */
     var hasVerify: Boolean
@@ -375,6 +404,8 @@ object Store {
         unmatchedFile().delete()
         titlesFile().delete()
         overridesFile().delete()
+        gapsFile().delete()
+        gapCount = 0L
         syncedCount = 0L
         unmatchedCount = 0L
         unmatchedTitleCount = 0L

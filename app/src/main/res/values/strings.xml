@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_sync">Sync now</string>
+    <string name="shortcut_sync_long">Sync Trakt to Simkl now</string>
+    <string name="shortcut_preview">Preview</string>
+    <string name="shortcut_preview_long">Preview what would be synced</string>
+    <string name="widget_description">Last sync status and a Sync now button</string>
+    <string name="tile_label">Trakt Sync</string>
+</resources>

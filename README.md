@@ -102,6 +102,15 @@ in your Trakt account's connected apps.
   memory, network, battery state). After a few days tap *Save diagnostics file* (one .zip) and send it for analysis.
   It contains no tokens, keys or webhook, but it does list the titles Simkl couldn't match.
 
+- **Doctor** (Tools). Checks internet, API keys, both logins (2 small requests), notification permission, battery limits,
+  the daily job, sync memory, open gaps and recent crashes, and gives a one-tap fix for each problem.
+- **Fix gaps** (Tools). After Verify finds missing episodes or movies, one tap re-sends exactly those titles
+  (reads the full Trakt history once, then sends only them). Run Verify again afterwards.
+- **Widget, tile and shortcuts.** A home-screen widget (last sync + Sync now / Stop), a Quick Settings tile
+  (add it from the tile editor: tap to sync, tap again to stop), and long-press shortcuts on the app icon (Sync now, Preview).
+- **Automated tests.** The build runs unit tests first (date handling, batching, matching, the read-only Trakt guard, webhook and
+  backup checks) and prints a short summary in the "Test results" step. A failing test does not block the APK.
+
 ## API usage (follows the official Trakt and Simkl guidance)
 
 - **Trakt:** reads are gated by `/sync/last_activities` and then limited with `start_at`. Pagination
