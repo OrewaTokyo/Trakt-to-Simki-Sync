@@ -87,9 +87,13 @@ in your Trakt account's connected apps.
 - **Encrypted storage.** Login tokens, the Trakt client secret and the webhook URL are encrypted with the Android Keystore.
 - **Account-switch safety.** If you connect a different Trakt or Simkl account, the sync memory is reset automatically.
 
-- **Anime auto-fix.** A show Simkl can't match is retried once with the other season numbering (the TVDB flag flipped).
-  If that works, the show is remembered and sent that way from now on. Reported in the log and on Discord so you can
-  spot-check it on Simkl. Turn it off in Settings if episodes ever land wrong.
+- **Unmatched-title retry.** When Simkl lists a title in `not_found`, the app re-sends just that title in other forms the
+  Simkl docs describe, one step at a time, and stops at the first one that works: (1) every episode also carries Trakt's
+  TVDB episode id (Simkl: episode-level `ids.tvdb` takes precedence over season/number), (2) the other season numbering
+  (`use_tvdb_anime_seasons` flipped), (3) without specials / season 0 (Simkl does not map them), (4) movies re-sent as an
+  anime title. The form that worked is remembered and used first from then on. The log shows a `not_found sample` line
+  with Simkl's raw answer, so a stubborn title can be diagnosed. It never searches Simkl title by title: the docs say to
+  send ids plus title and year in the write itself. Turn it off in Settings if episodes ever land wrong.
 - **Better reports.** The Discord report lists the titles sent (with episode counts) and the shows fixed by the retry.
   The preview lists every title that would be sent, with the watch-date range.
 - **Verify (Trakt vs Simkl).** Settings > Tools. Reads your Trakt watched movies and shows (2 read-only requests) and checks
@@ -108,7 +112,7 @@ in your Trakt account's connected apps.
   (reads the full Trakt history once, then sends only them). Run Verify again afterwards.
 - **Widget, tile and shortcuts.** A home-screen widget (last sync + Sync now / Stop), a Quick Settings tile
   (add it from the tile editor: tap to sync, tap again to stop), and long-press shortcuts on the app icon (Sync now, Preview).
-- **Automated tests.** The build runs unit tests first (date handling, batching, matching, the read-only Trakt guard, webhook and
+- **Automated tests.** The build runs unit tests first (date handling, batching, matching, the retry forms, the read-only Trakt guard, webhook and
   backup checks) and prints a short summary in the "Test results" step. A failing test does not block the APK.
 
 ## API usage (follows the official Trakt and Simkl guidance)
