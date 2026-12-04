@@ -236,6 +236,7 @@ object Store {
 
     private fun gapsFile(): File = File(idsFile.parentFile, "verify_gaps.txt")
     private fun overridesFile(): File = File(idsFile.parentFile, "numbering_overrides.txt")
+    private fun modesFile(): File = File(idsFile.parentFile, "retry_modes.txt")
     private fun verifyFile(): File = File(idsFile.parentFile, "last_verify.txt")
 
     /** Shows that only matched on Simkl after switching the season numbering; sent that way from now on. */
@@ -256,6 +257,36 @@ object Store {
     fun saveOverrides(s: Set<String>) {
         try {
             overridesFile().writeText(s.joinToString("\n"))
+        } catch (e: Exception) {
+            // not essential
+        }
+    }
+
+    /**
+     * Shows that only matched on Simkl with a retry form ("episode-ids" or "no-specials"), as
+     * "show:<trakt id>" -> form. Later syncs send them that way from the start.
+     */
+    fun loadRetryModes(): HashMap<String, String> {
+        val m = HashMap<String, String>()
+        val f = modesFile()
+        if (f.exists()) {
+            f.forEachLine { line ->
+                val i = line.indexOf('\t')
+                if (i > 0) {
+                    val k = line.substring(0, i).trim()
+                    val v = line.substring(i + 1).trim()
+                    if (k.isNotEmpty() && v.isNotEmpty()) {
+                        m[k] = v
+                    }
+                }
+            }
+        }
+        return m
+    }
+
+    fun saveRetryModes(m: Map<String, String>) {
+        try {
+            modesFile().writeText(m.entries.joinToString("\n") { it.key + "\t" + it.value })
         } catch (e: Exception) {
             // not essential
         }
@@ -404,6 +435,7 @@ object Store {
         unmatchedFile().delete()
         titlesFile().delete()
         overridesFile().delete()
+        modesFile().delete()
         gapsFile().delete()
         gapCount = 0L
         syncedCount = 0L

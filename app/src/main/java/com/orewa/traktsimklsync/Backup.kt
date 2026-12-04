@@ -64,6 +64,11 @@ object Backup {
             overrideArr.put(v)
         }
         o.put("numberingOverrides", overrideArr)
+        val modeObj = JSONObject()
+        for ((k, v) in Store.loadRetryModes()) {
+            modeObj.put(k, v)
+        }
+        o.put("retryModes", modeObj)
         val ids = JSONObject()
         ids.put("trakt", Store.traktClientId)
         ids.put("simkl", Store.simklClientId)
@@ -135,6 +140,18 @@ object Backup {
             }
         }
         Store.saveOverrides(overrides)
+
+        val modes = HashMap<String, String>()
+        val mo = o.optJSONObject("retryModes")
+        if (mo != null) {
+            val ks = mo.keys()
+            while (ks.hasNext()) {
+                val k = ks.next()
+                val v = mo.optString(k)
+                if (v.isNotEmpty()) modes[k] = v
+            }
+        }
+        Store.saveRetryModes(modes)
 
         Store.traktCursor = o.optString("cursor")
         Store.traktHistoryStamp = o.optString("stamp")

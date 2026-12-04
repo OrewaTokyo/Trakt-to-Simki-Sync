@@ -1,5 +1,6 @@
 package com.orewa.traktsimklsync
 
+import com.orewa.traktsimklsync.rescue.RetryShape
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -44,6 +45,8 @@ class MovieRec(val title: String?, val year: Int, val ids: Map<String, String>, 
 
 class ShowRec(val title: String?, val year: Int, val ids: Map<String, String>) {
     val eps = HashMap<Pair<Int, Int>, String>()
+    /** "season:number" -> Trakt's TVDB episode id (used by the episode-id retry). */
+    val epIds = HashMap<String, String>()
     val hist = ArrayList<Long>()
 }
 
@@ -62,7 +65,11 @@ class Batch(
     /** show item key -> the JSON item sent (used to retry with the other season numbering) */
     val showItems: Map<String, JSONObject>,
     /** item key -> number of movies/episodes in that item */
-    val counts: Map<String, Int>
+    val counts: Map<String, Int>,
+    /** movie item key -> the JSON item sent (used by the anime-movie retry) */
+    val movieItems: Map<String, JSONObject> = emptyMap(),
+    /** show item key -> "season:number" -> TVDB episode id */
+    val episodeIds: Map<String, Map<String, String>> = emptyMap()
 )
 
 /** Ids map -> JSON object, with a loop (avoids passing Kotlin maps to the Java JSONObject constructor). */
@@ -79,7 +86,13 @@ fun labelOf(title: String?, year: Int): String {
     return if (year > 0) "$t ($year)" else t
 }
 
-fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean, overrides: Set<String> = emptySet()): Batch {
+fun buildBatch(
+    entries: List<JSONObject>,
+    tvdbAnime: Boolean,
+    overrides: Set<String> = emptySet(),
+    /** show key -> retry mode that worked before ("episode-ids" / "no-specials"): sent that way from the start */
+    modes: Map<String, String> = emptyMap()
+): Batch {
     val movies = LinkedHashMap<String, MovieRec>()
     val shows = LinkedHashMap<String, ShowRec>()
     var skipped = 0
@@ -125,6 +138,8 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean, overrides: Set<Str
             val k = Pair(ep.optInt("season", 0), ep.optInt("number", 0))
             val old = rec.eps[k]
             if (old == null || ts < old) rec.eps[k] = ts
+            val epTvdb = jstr(ep.optJSONObject("ids"), "tvdb")
+            if (epTvdb != null && epTvdb != "0") rec.epIds["${k.first}:${k.second}"] = epTvdb
         }
     }
 
@@ -133,6 +148,8 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean, overrides: Set<Str
     val samples = ArrayList<String>()
     val titles = HashMap<String, String>()
     val showItems = HashMap<String, JSONObject>()
+    val movieItems = HashMap<String, JSONObject>()
+    val episodeIds = HashMap<String, Map<String, String>>()
     val counts = HashMap<String, Int>()
     var episodeTotal = 0
 
@@ -144,6 +161,7 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean, overrides: Set<Str
         if (r.title != null) o.put("title", r.title)
         if (r.year > 0) o.put("year", r.year)
         movieArr.put(o)
+        movieItems[key] = o
         histByKey[key] = r.hist
         counts[key] = 1
         titles[key] = labelOf(r.title, r.year)
@@ -186,8 +204,17 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean, overrides: Set<Str
         if (r.year > 0) o.put("year", r.year)
         // A show that only matched after switching the numbering is sent the other way from now on.
         if (tvdbAnime != overrides.contains(key)) o.put("use_tvdb_anime_seasons", true)
-        showArr.put(o)
+        // A show that only matched with a retry variant is sent that way from the start.
+        val mode = modes[key]
+        var toSend = o
+        if (mode == "episode-ids") {
+            toSend = RetryShape.withEpisodeIds(o, r.epIds) ?: o
+        } else if (mode == "no-specials") {
+            toSend = RetryShape.withoutSpecials(o) ?: o
+        }
+        showArr.put(toSend)
         showItems[key] = o
+        episodeIds[key] = r.epIds
         counts[key] = showEps
         histByKey[key] = r.hist
         titles[key] = labelOf(r.title, r.year)
@@ -203,7 +230,10 @@ fun buildBatch(entries: List<JSONObject>, tvdbAnime: Boolean, overrides: Set<Str
     val payload = JSONObject()
     if (movieArr.length() > 0) payload.put("movies", movieArr)
     if (showArr.length() > 0) payload.put("shows", showArr)
-    return Batch(payload, index, histByKey, skipped, movies.size, episodeTotal, samples, titles, showItems, counts)
+    return Batch(
+        payload, index, histByKey, skipped, movies.size, episodeTotal, samples, titles, showItems, counts,
+        movieItems, episodeIds
+    )
 }
 
 class Failed(val keys: Set<String>, val notes: List<String>, val unmatched: Int)
@@ -271,7 +301,28 @@ class SyncResult(
 )
 
 /** A part of a show that Simkl could not match, queued to be retried with the other season numbering. */
-private class RetryItem(val key: String, val hist: List<Long>, val item: JSONObject, val title: String, val eps: Int)
+private class RetryItem(
+    val key: String,
+    val hist: List<Long>,
+    val item: JSONObject,
+    val title: String,
+    val eps: Int,
+    val isMovie: Boolean,
+    val epIds: Map<String, String>
+)
+
+/** One item re-shaped for a retry step, and the request list it goes in ("movies", "shows" or "anime"). */
+private class Attempt(val ri: RetryItem, val item: JSONObject, val bucket: String)
+
+private class SendResult(val failed: Set<String>, val attempted: Set<String>, val stopped: Boolean)
+
+private class RetryOutcome(val fixed: List<Pair<RetryItem, String>>, val failed: List<RetryItem>, val stopped: Boolean)
+
+private class RetryTally {
+    var movies = 0
+    var episodes = 0
+    var left: Int? = null
+}
 
 private class VerifyItem(val label: String, val isMovie: Boolean, val traktEps: Int, val json: JSONObject, val key: String)
 
@@ -485,6 +536,7 @@ object SyncEngine {
         val unmatched = Store.loadUnmatched()
         val titles = Store.loadUnmatchedTitles()
         val overrides = Store.loadOverrides()
+        val modes = Store.loadRetryModes()
         val rescueOn = Store.rescueAnime
 
         // Step 1: one small read that tells us whether anything changed since the last complete sync.
@@ -579,6 +631,7 @@ object SyncEngine {
         val sent = LinkedHashMap<String, Int>()
         val preview = LinkedHashMap<String, Int>()
         val retryItems = ArrayList<RetryItem>()
+        var rawLogged = false
         var start = 0
         var n = 0
         while (start < fresh.size) {
@@ -586,7 +639,7 @@ object SyncEngine {
             val chunk = fresh.subList(start, minOf(start + CHUNK, fresh.size))
             start += CHUNK
             n++
-            val b = buildBatch(chunk, tvdb, overrides)
+            val b = buildBatch(chunk, tvdb, overrides, modes)
             skipped += b.skipped
             if (dryRun) {
                 for ((key, c) in b.counts) {
@@ -616,13 +669,23 @@ object SyncEngine {
             episodes += addedEpisodes
             val f = failedKeys(o, b.index)
             untraced += f.unmatched
+            if (!rawLogged && (f.keys.isNotEmpty() || f.unmatched > 0)) {
+                // What Simkl really answered, so a stubborn title can be diagnosed from the log.
+                log("Simkl not_found sample: " + (o.optJSONObject("not_found")?.toString()?.take(500) ?: "?"))
+                rawLogged = true
+            }
             for ((key, hist) in b.histByKey) {
                 val title = b.titles[key] ?: "Unknown title"
                 if (f.keys.contains(key)) {
-                    val item = b.showItems[key]
-                    if (rescueOn && item != null && !overrides.contains(key)) {
-                        // Decide after trying the other season numbering (below).
-                        retryItems.add(RetryItem(key, hist, item, title, b.counts[key] ?: 0))
+                    val item = b.showItems[key] ?: b.movieItems[key]
+                    if (rescueOn && item != null) {
+                        // Decide after the retry steps below.
+                        retryItems.add(
+                            RetryItem(
+                                key, hist, item, title, b.counts[key] ?: 0,
+                                b.movieItems.containsKey(key), b.episodeIds[key] ?: emptyMap()
+                            )
+                        )
                     } else {
                         unmatched.addAll(hist)
                         titles[title] = (titles[title] ?: 0) + hist.size
@@ -652,86 +715,43 @@ object SyncEngine {
             }
         }
 
-        // Step 4: shows Simkl could not match get one more try with the other season numbering.
+        // Step 4: titles Simkl could not match get more tries, each one a form the Simkl docs describe.
         val rescuedNames = ArrayList<String>()
         if (!dryRun && !stoppedEarly && retryItems.isNotEmpty()) {
-            log("Retrying ${retryItems.size} unmatched show part(s) with the other season numbering...")
-            var i = 0
-            var rounds = 0
-            while (i < retryItems.size) {
-                checkStop()
-                val group = ArrayList<RetryItem>()
-                var eps = 0
-                while (i < retryItems.size && (group.isEmpty() || eps + retryItems[i].eps <= 600)) {
-                    group.add(retryItems[i])
-                    eps += retryItems[i].eps
-                    i++
-                }
-                val arr = JSONArray()
-                val idx = HashMap<String, String>()
-                for (ri in group) {
-                    val copy = JSONObject(ri.item.toString())
-                    if (copy.has("use_tvdb_anime_seasons")) {
-                        copy.remove("use_tvdb_anime_seasons")
-                    } else {
-                        copy.put("use_tvdb_anime_seasons", true)
-                    }
-                    arr.put(copy)
-                    val ids = copy.optJSONObject("ids")
-                    if (ids != null) {
-                        val ks = ids.keys()
-                        while (ks.hasNext()) {
-                            val k = ks.next()
-                            val v = jstr(ids, k)
-                            if (v != null) idx["show|$k|$v"] = ri.key
-                        }
-                    }
-                }
-                val payload = JSONObject()
-                payload.put("shows", arr)
-                val sendStart = System.currentTimeMillis()
-                val r2 = Simkl.postHistory(payload)
-                Diag.sendMs = Diag.sendMs + (System.currentTimeMillis() - sendStart)
-                val o2 = r2.obj()
-                if ((r2.status != 200 && r2.status != 201) || o2 == null) {
-                    throw SyncError("Simkl returned ${r2.status}: ${r2.body.take(200)}")
-                }
-                val added2 = o2.optJSONObject("added")
-                movies += added2?.optInt("movies", 0) ?: 0
-                episodes += added2?.optInt("episodes", 0) ?: 0
-                val f2 = failedKeys(o2, idx)
-                for (ri in group) {
-                    if (f2.keys.contains(ri.key)) {
-                        unmatched.addAll(ri.hist)
-                        titles[ri.title] = (titles[ri.title] ?: 0) + ri.hist.size
-                        runNames[ri.title] = (runNames[ri.title] ?: 0) + ri.hist.size
-                    } else {
-                        synced.addAll(ri.hist)
-                        unmatched.removeAll(ri.hist)
-                        if (isRepair) titles.remove(ri.title)
-                        overrides.add(ri.key)
-                        rescuedNames.add(ri.title)
-                        sent[ri.title] = (sent[ri.title] ?: 0) + ri.eps
-                    }
-                }
-                Store.saveSynced(synced)
-                Store.saveUnmatched(unmatched)
-                Store.saveUnmatchedTitles(titles)
-                Store.saveOverrides(overrides)
-                rounds++
-                val left2 = r2.header("x-ratelimit-remaining")?.toIntOrNull()
-                if (left2 != null) lastLeft = left2
-                log("Retry $rounds: ${group.size} show part(s) sent with the other numbering")
-                if (left2 != null && left2 <= 2 && i < retryItems.size) {
-                    log("Stopping early: Simkl's daily request limit is almost used up. Progress is saved.")
-                    stoppedEarly = true
-                    break
+            log("Retrying ${retryItems.size} unmatched title(s) in other forms Simkl accepts...")
+            val tally = RetryTally()
+            val outcome = retryLadder(retryItems, overrides, modes, tally)
+            movies += tally.movies
+            episodes += tally.episodes
+            val leftNow = tally.left
+            if (leftNow != null) lastLeft = leftNow
+            for ((ri, _) in outcome.fixed) {
+                synced.addAll(ri.hist)
+                unmatched.removeAll(ri.hist)
+                if (isRepair) titles.remove(ri.title)
+                rescuedNames.add(ri.title)
+                sent[ri.title] = (sent[ri.title] ?: 0) + ri.eps
+            }
+            if (outcome.stopped) {
+                // Titles not tried yet are left alone: the next sync sends them again.
+                stoppedEarly = true
+                log("Stopping early: Simkl's daily request limit is almost used up. Progress is saved.")
+            } else {
+                for (ri in outcome.failed) {
+                    unmatched.addAll(ri.hist)
+                    titles[ri.title] = (titles[ri.title] ?: 0) + ri.hist.size
+                    runNames[ri.title] = (runNames[ri.title] ?: 0) + ri.hist.size
                 }
             }
+            Store.saveSynced(synced)
+            Store.saveUnmatched(unmatched)
+            Store.saveUnmatchedTitles(titles)
+            Store.saveOverrides(overrides)
+            Store.saveRetryModes(modes)
             val fixed = rescuedNames.distinct()
             Diag.rescued = fixed.size
             if (fixed.isNotEmpty()) {
-                log("Fixed ${fixed.size} show(s) by switching the season numbering: " + fixed.take(10).joinToString(", "))
+                log("Fixed ${fixed.size} title(s) with a retry: " + fixed.take(10).joinToString(", "))
                 log("Please spot-check one of them on Simkl. Turn this off in Settings if episodes look wrong.")
             }
         }
@@ -795,6 +815,143 @@ object SyncEngine {
             read = entries.size, toSend = fresh.size, unmatched = top(runNames),
             simklLeft = lastLeft, nothingNew = fresh.isEmpty(), sent = top(sent), rescued = rescuedNames.distinct()
         )
+    }
+
+    // ---------------- Retry steps for unmatched titles ----------------
+
+    /** The retry steps, in order. Each is a form of the same request that the Simkl docs describe. */
+    private val RETRY_STEPS = listOf("episode-ids", "other-numbering", "no-specials", "anime-movie")
+
+    private fun stepLabel(step: String): String = when (step) {
+        "episode-ids" -> "with Trakt's TVDB episode ids"
+        "other-numbering" -> "with the other season numbering"
+        "no-specials" -> "without specials (season 0)"
+        else -> "as an anime title"
+    }
+
+    private fun shapeFor(step: String, ri: RetryItem): JSONObject? {
+        if (ri.isMovie) {
+            return if (step == "anime-movie") RetryShape.asAnimeMovie(ri.item) else null
+        }
+        return when (step) {
+            "episode-ids" -> RetryShape.withEpisodeIds(ri.item, ri.epIds)
+            "other-numbering" -> RetryShape.flipped(ri.item)
+            "no-specials" -> RetryShape.withoutSpecials(ri.item)
+            else -> null
+        }
+    }
+
+    /**
+     * Re-sends titles Simkl put in not_found, one step at a time; only titles that still fail go on to the
+     * next step. A step that worked is remembered ([overrides] / [modes]) so later syncs send that form first.
+     */
+    private fun retryLadder(
+        items: List<RetryItem>,
+        overrides: MutableSet<String>,
+        modes: MutableMap<String, String>,
+        tally: RetryTally
+    ): RetryOutcome {
+        val fixed = ArrayList<Pair<RetryItem, String>>()
+        var pending: List<RetryItem> = items
+        var stopped = false
+        for (step in RETRY_STEPS) {
+            if (pending.isEmpty() || stopped) break
+            val attempts = ArrayList<Attempt>()
+            for (ri in pending) {
+                val shaped = shapeFor(step, ri) ?: continue
+                attempts.add(Attempt(ri, shaped, if (step == "anime-movie") "anime" else "shows"))
+            }
+            if (attempts.isEmpty()) continue
+            log("Retry ${stepLabel(step)}: ${attempts.size} title(s)...")
+            val res = sendAttempts(attempts, tally)
+            val next = ArrayList<RetryItem>()
+            var ok = 0
+            for (ri in pending) {
+                if (!res.attempted.contains(ri.key) || res.failed.contains(ri.key)) {
+                    next.add(ri)
+                    continue
+                }
+                ok++
+                fixed.add(Pair(ri, step))
+                if (step == "other-numbering") {
+                    if (overrides.contains(ri.key)) overrides.remove(ri.key) else overrides.add(ri.key)
+                } else if (step == "episode-ids" || step == "no-specials") {
+                    modes[ri.key] = step
+                }
+            }
+            log("  $ok of ${attempts.size} matched")
+            pending = next
+            if (res.stopped) stopped = true
+        }
+        return RetryOutcome(fixed, pending, stopped)
+    }
+
+    /** Sends attempts in groups of at most 600 episodes. Never throws on a bad answer: the group just counts as not matched. */
+    private fun sendAttempts(attempts: List<Attempt>, tally: RetryTally): SendResult {
+        val failed = HashSet<String>()
+        val attempted = HashSet<String>()
+        var stopped = false
+        var rawLogged = false
+        var i = 0
+        while (i < attempts.size) {
+            checkStop()
+            val group = ArrayList<Attempt>()
+            var eps = 0
+            while (i < attempts.size && (group.isEmpty() || eps + attempts[i].ri.eps <= 600)) {
+                group.add(attempts[i])
+                eps += attempts[i].ri.eps
+                i++
+            }
+            val buckets = HashMap<String, JSONArray>()
+            val idx = HashMap<String, String>()
+            for (a in group) {
+                var arr = buckets[a.bucket]
+                if (arr == null) {
+                    arr = JSONArray()
+                    buckets[a.bucket] = arr
+                }
+                arr.put(a.item)
+                val kind = if (a.bucket == "movies") "movie" else "show"
+                val ids = a.item.optJSONObject("ids")
+                if (ids != null) {
+                    val ks = ids.keys()
+                    while (ks.hasNext()) {
+                        val k = ks.next()
+                        val v = jstr(ids, k)
+                        if (v != null) idx["$kind|$k|$v"] = a.ri.key
+                    }
+                }
+            }
+            val payload = JSONObject()
+            for ((name, arr) in buckets) payload.put(name, arr)
+            val sendStart = System.currentTimeMillis()
+            val r = Simkl.postHistory(payload)
+            Diag.sendMs = Diag.sendMs + (System.currentTimeMillis() - sendStart)
+            val o = r.obj()
+            for (a in group) attempted.add(a.ri.key)
+            if ((r.status != 200 && r.status != 201) || o == null) {
+                log("Simkl answered ${r.status} for ${group.size} title(s) in this step; counted as not matched. " + r.body.take(160))
+                for (a in group) failed.add(a.ri.key)
+                continue
+            }
+            val added = o.optJSONObject("added")
+            tally.movies += added?.optInt("movies", 0) ?: 0
+            tally.episodes += added?.optInt("episodes", 0) ?: 0
+            val f = failedKeys(o, idx)
+            failed.addAll(f.keys)
+            if (f.unmatched > 0) log("  (${f.unmatched} not-found item(s) could not be traced to a title)")
+            if (!rawLogged && f.keys.isNotEmpty()) {
+                log("  Simkl not_found sample: " + (o.optJSONObject("not_found")?.toString()?.take(300) ?: "?"))
+                rawLogged = true
+            }
+            val left = r.header("x-ratelimit-remaining")?.toIntOrNull()
+            if (left != null) tally.left = left
+            if (left != null && left <= 2 && i < attempts.size) {
+                stopped = true
+                break
+            }
+        }
+        return SendResult(failed, attempted, stopped)
     }
 
     // ---------------- Verify ----------------

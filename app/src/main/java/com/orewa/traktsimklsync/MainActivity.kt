@@ -690,7 +690,7 @@ class MainActivity : Activity() {
         )
         addDivider(options, 0, 0)
         options.addView(
-            switchRow("Retry unmatched anime", "If Simkl can't match a show, try once with the other season numbering. Check one on Simkl afterwards.", Store.rescueAnime) {
+            switchRow("Retry unmatched titles", "If Simkl can't match a title, try other forms Simkl accepts (Trakt's episode ids, other season numbering, no specials, anime movies). Check one on Simkl afterwards.", Store.rescueAnime) {
                 Store.rescueAnime = it
             }
         )
