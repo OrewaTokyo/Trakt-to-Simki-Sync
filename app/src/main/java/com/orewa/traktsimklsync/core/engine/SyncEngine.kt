@@ -1,0 +1,186 @@
+package com.orewa.traktsimklsync.core.engine
+
+import com.orewa.traktsimklsync.core.model.SyncResult
+import com.orewa.traktsimklsync.data.store.StateFiles
+import com.orewa.traktsimklsync.data.store.Store
+import com.orewa.traktsimklsync.net.http.Cancel
+import com.orewa.traktsimklsync.net.http.Guard
+import com.orewa.traktsimklsync.net.http.StopRequested
+import com.orewa.traktsimklsync.net.http.SyncError
+import com.orewa.traktsimklsync.net.simkl.Simkl
+import com.orewa.traktsimklsync.report.diag.Diag
+import com.orewa.traktsimklsync.report.discord.Discord
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * Runs one job at a time (sync, preview, verify, repair) on a worker thread and keeps the live log.
+ * The jobs themselves are in SyncRun and VerifyRun.
+ */
+object SyncEngine {
+    private val lock = Any()
+    private val lines = ArrayList<String>()
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+
+    /** Goes up with every log line; the screen redraws only when it changed. */
+    @Volatile
+    var logVersion: Int = 0
+        private set
+
+    @Volatile
+    var running: Boolean = false
+        private set
+
+    @Volatile
+    private var cancelRequested: Boolean = false
+
+    /** "sync", "preview", "verify" or "repair" while something is running. */
+    @Volatile
+    var runKind: String = ""
+        private set
+
+    @Volatile
+    var progressDone: Int = 0
+
+    @Volatile
+    var progressTotal: Int = 0
+
+    fun addListener(l: () -> Unit) {
+        if (!listeners.contains(l)) listeners.add(l)
+    }
+
+    fun removeListener(l: () -> Unit) {
+        listeners.remove(l)
+    }
+
+    private fun notifyChange() {
+        for (l in listeners) l()
+    }
+
+    fun log(msg: String) {
+        val t = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        synchronized(lock) {
+            lines.add("$t  $msg")
+            if (lines.size > 450) lines.subList(0, lines.size - 400).clear()
+            logVersion++
+        }
+        Diag.line("log", msg)
+        notifyChange()
+    }
+
+    fun text(): String = synchronized(lock) { lines.joinToString("\n") }
+
+    /** A copy of the live log lines (oldest first). */
+    fun lines(): List<String> = synchronized(lock) { ArrayList(lines) }
+
+    fun lastLine(): String = synchronized(lock) { if (lines.isEmpty()) "" else lines[lines.size - 1] }
+
+    /** Asks the running job to stop now. Progress made so far is already saved. */
+    fun cancel() {
+        if (running && !cancelRequested) {
+            cancelRequested = true
+            log("Stopping...")
+            Cancel.abort()
+        }
+    }
+
+    /** Called between steps; throws when a stop was requested. */
+    fun checkStop() {
+        if (cancelRequested) throw StopRequested()
+    }
+
+    /** Sends the Discord report (if a webhook is set). Never throws; a failed report only adds a log line. */
+    private fun reportToDiscord(source: String, r: SyncResult, startedMs: Long) {
+        try {
+            if (!Discord.configured()) return
+            if (r.nothingNew && !Store.discordOnIdle) return
+            val secs = (System.currentTimeMillis() - startedMs) / 1000L
+            val embed = Discord.reportEmbed(source, r, secs, Guard.traktReads.get(), Simkl.posts.get())
+            val err = Discord.post(embed)
+            if (err == null) log("Discord report sent.") else log("Discord report failed: $err")
+        } catch (e: Exception) {
+            log("Discord report failed: " + (e.message ?: e.toString()))
+        }
+    }
+
+    private fun reportVerify(r: SyncResult) {
+        try {
+            if (!Discord.configured() || r.detail.isEmpty()) return
+            val good = r.ok && r.movies + r.episodes == 0
+            val err = Discord.post(Discord.textEmbed("Verify: Trakt vs Simkl", r.detail, good))
+            if (err == null) log("Discord report sent.") else log("Discord report failed: $err")
+        } catch (e: Exception) {
+            log("Discord report failed: " + (e.message ?: e.toString()))
+        }
+    }
+
+    /**
+     * False if something is already running. [source] ("Manual" / "Auto-sync") is shown in the Discord report.
+     * [onDone] is called on the worker thread when it ends.
+     */
+    fun start(dryRun: Boolean, source: String = "Manual", onDone: ((SyncResult) -> Unit)? = null): Boolean =
+        launch(if (dryRun) "preview" else "sync", source, onDone)
+
+    /** Compares Trakt and Simkl. Changes nothing. */
+    fun startVerify(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("verify", "Verify", onDone)
+
+    /** Re-sends the titles Verify found gaps in (reads the full Trakt history once). */
+    fun startRepair(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("repair", "Repair", onDone)
+
+    private fun launch(kind: String, source: String, onDone: ((SyncResult) -> Unit)?): Boolean {
+        synchronized(lock) {
+            if (running) return false
+            running = true
+            cancelRequested = false
+            Cancel.reset()
+            runKind = kind
+            lines.clear()
+            logVersion++
+        }
+        Thread {
+            Cancel.worker = Thread.currentThread()
+            val startedMs = System.currentTimeMillis()
+            var result = SyncResult(false, "Failed", 0, 0)
+            try {
+                Diag.beginRun(kind, source)
+                try {
+                    result = when (kind) {
+                        "verify" -> VerifyRun.run()
+                        "preview" -> SyncRun.run(true, null)
+                        "repair" -> SyncRun.run(false, StateFiles.loadGapKeys())
+                        else -> SyncRun.run(false, null)
+                    }
+                } catch (e: StopRequested) {
+                    log("Stopped. Progress is saved; tap Sync to continue where it left off.")
+                    result = SyncResult(false, "Stopped. Progress is saved.", 0, 0, stopped = true)
+                } catch (e: SyncError) {
+                    val m = e.message ?: "Unknown error"
+                    log("ERROR: $m")
+                    result = SyncResult(false, m, 0, 0, transient = e.transient)
+                } catch (e: Exception) {
+                    log("ERROR: $e")
+                    Diag.error("run", e)
+                    result = SyncResult(false, e.toString(), 0, 0)
+                }
+                // The run is over: Stop must not cut short the report below.
+                Cancel.reset()
+                if (kind == "sync" || kind == "repair") reportToDiscord(source, result, startedMs)
+                if (kind == "verify") reportVerify(result)
+                Diag.endRun(source, result, Guard.traktReads.get(), Simkl.posts.get())
+                if (kind != "preview") StateFiles.saveLastLog(text())
+                if (kind == "sync" && !result.stopped) {
+                    Store.lastMessage = if (result.ok) result.message else "Failed: " + result.message
+                }
+            } finally {
+                running = false
+                cancelRequested = false
+                Cancel.worker = null
+                notifyChange()
+            }
+            if (onDone != null) onDone(result)
+        }.start()
+        return true
+    }
+}

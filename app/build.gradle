@@ -16,7 +16,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode runNumber
-        versionName "1.0"
+        versionName "1.1"
     }
 
     signingConfigs {
@@ -32,7 +32,10 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
+            // R8 shrinks the code and resources of the release APK (debug builds are left alone).
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (ksFile) {
                 signingConfig signingConfigs.release
             }

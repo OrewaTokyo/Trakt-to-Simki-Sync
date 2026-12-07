@@ -8,7 +8,7 @@
         android:shortcutShortLabel="@string/shortcut_sync">
         <intent
             android:action="com.orewa.traktsimklsync.SYNC_NOW"
-            android:targetClass="com.orewa.traktsimklsync.MainActivity"
+            android:targetClass="com.orewa.traktsimklsync.ui.MainActivity"
             android:targetPackage="com.orewa.traktsimklsync" />
     </shortcut>
     <shortcut
@@ -19,7 +19,7 @@
         android:shortcutShortLabel="@string/shortcut_preview">
         <intent
             android:action="com.orewa.traktsimklsync.PREVIEW"
-            android:targetClass="com.orewa.traktsimklsync.MainActivity"
+            android:targetClass="com.orewa.traktsimklsync.ui.MainActivity"
             android:targetPackage="com.orewa.traktsimklsync" />
     </shortcut>
 </shortcuts>

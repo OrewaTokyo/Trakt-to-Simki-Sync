@@ -1,0 +1,156 @@
+package com.orewa.traktsimklsync.ui.tabs
+
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import com.orewa.traktsimklsync.data.store.Store
+import com.orewa.traktsimklsync.report.doctor.Check
+import com.orewa.traktsimklsync.ui.Actions
+import com.orewa.traktsimklsync.ui.kit.Kind
+import com.orewa.traktsimklsync.ui.kit.UiKit
+
+/** Health checks, Verify / Fix gaps, unmatched titles, sync memory, backup and diagnostics. */
+class ToolsTab(private val kit: UiKit, private val act: Actions) {
+    val view: ScrollView
+
+    private val doctorBtn: Button
+    private val doctorBox: LinearLayout
+    private val verifyBtn: Button
+    private val lastVerifyBtn: Button
+    private val fixGapsBtn: Button
+    private val unmatchedBtn: Button
+    private val retryBtn: Button
+    private val recheckBtn: Button
+    private val resetBtn: Button
+    private val backupBtn: Button
+    private val restoreBtn: Button
+
+    init {
+        val (sv, body) = kit.page()
+        view = sv
+        body.addView(kit.pageTitle("Tools"))
+
+        body.addView(kit.sectionLabel("Health"))
+        val doctor = kit.card()
+        doctor.addView(kit.cardTitle("Doctor"))
+        doctor.addView(
+            kit.cardText("Checks your logins, keys, permissions, battery limits and the daily job, and offers a one-tap fix for each problem. Uses 2 small requests.")
+        )
+        doctorBtn = kit.btn("Run checks", Kind.PRIMARY) { act.runDoctor() }
+        doctor.addView(doctorBtn)
+        doctorBox = kit.vertical()
+        doctor.addView(doctorBox, kit.lp(8, 0))
+        body.addView(doctor, kit.lp(0, 12))
+
+        body.addView(kit.sectionLabel("Check"))
+        val verify = kit.card()
+        verify.addView(kit.cardTitle("Verify"))
+        verify.addView(kit.cardText("Compares what Trakt says you watched with what Simkl has, and lists the gaps. About a few dozen Simkl requests. Changes nothing."))
+        verifyBtn = kit.btn("Run verify", Kind.PRIMARY) { act.onVerify() }
+        lastVerifyBtn = kit.btn("Last result", Kind.TONAL) { act.showVerify() }
+        verify.addView(kit.rowOf(verifyBtn, lastVerifyBtn))
+        fixGapsBtn = kit.btn("Fix gaps", Kind.TONAL) { act.onFixGaps() }
+        verify.addView(fixGapsBtn, kit.lp(8, 0))
+        body.addView(verify, kit.lp(0, 12))
+
+        body.addView(kit.sectionLabel("Titles"))
+        val unmatched = kit.card()
+        unmatched.addView(kit.cardTitle("Unmatched titles"))
+        unmatched.addView(
+            kit.cardText("Titles Simkl could not match. Each one waits a few days (3, then 7, then 14) before the next try, so it does not use up your daily requests.")
+        )
+        unmatchedBtn = kit.btn("View list", Kind.TONAL) { act.showUnmatched() }
+        retryBtn = kit.btn("Retry them now", Kind.TONAL) { act.onRetryUnmatched() }
+        unmatched.addView(kit.rowOf(unmatchedBtn, retryBtn))
+        body.addView(unmatched, kit.lp(0, 12))
+
+        body.addView(kit.sectionLabel("Memory"))
+        val memory = kit.card()
+        memory.addView(kit.cardTitle("Sync memory"))
+        memory.addView(kit.cardText("The app remembers what it sent and how far it read, so later syncs only read what is new."))
+        recheckBtn = kit.btn("Re-read full history", Kind.TONAL) { act.onRecheck() }
+        resetBtn = kit.btn("Forget all", Kind.DANGER) { act.onReset() }
+        memory.addView(kit.rowOf(recheckBtn, resetBtn))
+        kit.addDivider(memory, 16, 16)
+        memory.addView(kit.cardTitle("Backup"))
+        memory.addView(kit.cardText("Save the memory to a file before reinstalling. It holds no logins or secrets, but it does include your Client IDs."))
+        backupBtn = kit.btn("Save backup", Kind.TONAL) { act.pickBackup() }
+        restoreBtn = kit.btn("Restore backup", Kind.TONAL) { act.pickRestore() }
+        memory.addView(kit.rowOf(backupBtn, restoreBtn))
+        body.addView(memory, kit.lp(0, 12))
+
+        body.addView(kit.sectionLabel("Support"))
+        val diag = kit.card()
+        diag.addView(kit.cardTitle("Diagnostics"))
+        diag.addView(
+            kit.cardText(
+                "An event log with every request's timing, a performance table, crashes, and why Android closed the app. " +
+                    "After a few days, save the file and send it for analysis. No logins, keys or webhook are in it; titles Simkl could not match are."
+            )
+        )
+        diag.addView(
+            kit.rowOf(
+                kit.btn("Save file", Kind.PRIMARY) { act.pickDiag() },
+                kit.btn("Share summary", Kind.TONAL) { act.shareDiagSummary() }
+            )
+        )
+        body.addView(diag, kit.lp(0, 0))
+    }
+
+    fun render(running: Boolean, ready: Boolean) {
+        kit.enable(doctorBtn, !running)
+        fixGapsBtn.text = if (Store.gapCount > 0L) "Fix gaps (" + Store.gapCount + ")" else "Fix gaps"
+        kit.enable(fixGapsBtn, !running && ready && Store.gapCount > 0L)
+        kit.enable(verifyBtn, !running && ready)
+        kit.enable(lastVerifyBtn, Store.hasVerify)
+        kit.enable(unmatchedBtn, Store.unmatchedTitleCount > 0L)
+        kit.enable(retryBtn, !running && Store.unmatchedCount > 0L)
+        kit.enable(recheckBtn, !running)
+        kit.enable(resetBtn, !running)
+        kit.enable(backupBtn, !running)
+        kit.enable(restoreBtn, !running)
+    }
+
+    fun setDoctorEnabled(on: Boolean) = kit.enable(doctorBtn, on)
+
+    fun showChecking() {
+        doctorBox.removeAllViews()
+        doctorBox.addView(kit.text("Checking...", 13f, kit.pal.muted, false), kit.lp(8, 0))
+        kit.enable(doctorBtn, false)
+    }
+
+    fun showChecks(list: List<Check>) {
+        val pal = kit.pal
+        doctorBox.removeAllViews()
+        var first = true
+        for (c in list) {
+            val color = if (c.level == Check.OK) {
+                pal.ok
+            } else if (c.level == Check.WARN) {
+                pal.warn
+            } else if (c.level == Check.BAD) {
+                pal.err
+            } else {
+                pal.muted
+            }
+            val row = kit.horizontal()
+            val dot = kit.text("\u25CF", 14f, color, true)
+            dot.setPadding(0, kit.dp(2), kit.dp(10), 0)
+            row.addView(dot)
+            val col = kit.vertical()
+            col.addView(kit.text(c.title, 14f, pal.fg, true))
+            col.addView(kit.text(c.detail, 13f, pal.muted, false))
+            val fix = c.fix
+            if (fix != null) {
+                val label = if (c.fixLabel.isEmpty()) "Fix" else c.fixLabel
+                val b = kit.btn(label, Kind.TONAL) { fix() }
+                val bp = kit.wrap()
+                bp.topMargin = kit.dp(6)
+                col.addView(b, bp)
+            }
+            row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            doctorBox.addView(row, kit.lp(if (first) 8 else 14, 0))
+            first = false
+        }
+    }
+}

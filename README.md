@@ -7,11 +7,49 @@ No extra libraries: plain Kotlin + the Android SDK. Android 7.0+.
 
 ## The app
 
-Four tabs along the bottom:
-- **Sync**: connection chips, a status card with the big *Preview* / *Sync now* buttons (and *Stop* while running), and three stat tiles.
-- **Log**: the activity log of the current or last run, with Copy and Share.
-- **Tools**: Verify, unmatched titles, sync memory (re-read / forget), backup and restore, diagnostics.
-- **Settings**: accounts and API keys, sync options, the Discord report, and an About card.
+Four tabs along the bottom (with icons):
+- **Sync**: connection chips, a status card with the big *Preview* / *Sync now* buttons (and *Stop* with a progress percentage while running), a *Last sync* card, and three stat tiles.
+- **Log**: the activity log of the current or last run, shown in a list (fast even when it is long), colour-coded, with an *All / Problems only* switch and Copy / Share.
+- **Tools**: Doctor, Verify / Fix gaps, unmatched titles, sync memory (re-read / forget), backup and restore, diagnostics.
+- **Settings**: accounts and API keys, sync options (including how often the deep check runs), the Discord report, and an About card.
+
+## Project layout
+
+Everything is under `app/src/main/java/com/orewa/traktsimklsync/`, one folder per kind of thing:
+
+```
+core/            the sync logic (no Android screens here)
+  util/            small helpers: dates, labels
+  model/           Play, WatchedTitle, SyncResult
+  batch/           building Simkl requests, reading not_found answers
+  retry/           retry forms (RetryShape), the retry steps (RetryLadder), wait times (Cooldown)
+  engine/          SyncEngine (runs one job at a time), SyncRun, VerifyRun
+data/            everything the app remembers
+  store/           settings + logins (Store), sync memory files (StateFiles), IdSet, safe file writes
+  security/        Keystore encryption
+  backup/          backup / restore file
+net/             everything that talks to the internet
+  http/            Net, Guard (read-only rule), Cancel (instant Stop), errors
+  trakt/           Trakt client and the streaming reader for Verify
+  simkl/           Simkl client
+  auth/            device-code sign-in, account-switch check
+background/      things that run without the screen
+  service/         foreground sync service
+  job/             daily auto-sync
+  surface/         widget and Quick Settings tile
+  notify/          notifications
+report/          reporting
+  discord/         Discord reports
+  diag/            diagnostics log and export
+  doctor/          health checks
+ui/              the screen
+  theme/           colours
+  kit/             shared view builders (cards, buttons, switches)
+  tabs/            Sync, Log, Tools, Settings
+  MainActivity.kt  navigation and button actions
+```
+
+Unit tests mirror this layout under `app/src/test/java/...`.
 
 ## Build the APK
 
@@ -42,7 +80,7 @@ A debug-signed and a release-signed build can't update each other - uninstall fi
 ## Read-only on Trakt
 
 The app never writes to your Trakt account. Every network request passes one check
-(`Guard` in `Net.kt`) before it is sent:
+(`Guard` in `net/http/Guard.kt`) before it is sent:
 
 - `api.trakt.tv`: only reads: `GET /sync/history`, `/sync/last_activities`, `/users/settings`, `/users/me/watched/movies` and
   `/users/me/watched/shows`. Anything else is blocked.
@@ -60,8 +98,8 @@ in your Trakt account's connected apps.
 - **Sync cache:** the first sync reads your whole Trakt history and remembers how far it got.
   Every later sync first asks Trakt one small question (`/sync/last_activities`: anything new?). If not,
   it stops there. If yes, it reads only the plays since the last sync, not the whole list again.
-  About once a week, when something changed, it also does a full read to catch plays added on Trakt with an old date.
-  *Settings > Re-read full Trakt history* forces a full read. If Trakt reports a change but no newer
+  By default about once a week, when something changed, it also does a full read to catch plays added on Trakt with an old date.
+  *Tools > Re-read full history* forces a full read. *Settings > Deep check* chooses how often it happens by itself (weekly, monthly or only on request). If Trakt reports a change but no newer
   plays, the app checks the full list once, so back-dated plays are not missed.
 - Sends the exact Trakt `watched_at` (UTC, to the second) for every movie and episode.
 - Simkl ignores plays that are **already marked watched**, so existing dates on Simkl
@@ -70,7 +108,7 @@ in your Trakt account's connected apps.
 - Rewatches: only the first play of a title is sent.
 - Anime: shows are sent with Simkl's `use_tvdb_anime_seasons` flag (checkbox in the app).
   Untick it if anime episodes land on the wrong numbers.
-- Titles Simkl can't match are listed in the log and retried on the next sync.
+- Titles Simkl can't match are listed in the log. They are not re-sent every sync: each waits 3 days, then 7, then 14 before the next try (and new plays of such a title are held back meanwhile). *Tools > Retry them now* skips the wait.
 - Keep the app open until the log says Done. If interrupted, the next sync carries on.
 
 ## Features
@@ -80,28 +118,30 @@ in your Trakt account's connected apps.
 - **Auto-sync about once a day** (Settings), on Wi-Fi only by default (untick to allow mobile data). Retries soon if there was no internet. Runs only after your first full sync. It makes one cheap Trakt check
   and only contacts Simkl when Trakt has new plays. It posts a notification only when something was added or it failed.
 - **Discord report.** Paste a webhook URL in Settings and every sync (manual or auto, including failures) posts a short
-  embed: what was added, plays read, requests used, Simkl requests left, and titles Simkl couldn't match.
-  Mentions are disabled. "Send test" checks the webhook. Untick "Also report when nothing is new" to skip empty syncs.
-- **Unmatched titles** list (Settings) with Copy / Share, and **Copy log / Share log** buttons under the log.
+  embed (empty "nothing new" syncs are skipped unless you tick *Also report when nothing is new*): what was added, plays read, requests used, Simkl requests left, and titles Simkl couldn't match.
+  Mentions are disabled. "Send test" checks the webhook. 
+- **Unmatched titles** list (Tools) with Copy / Share, and **Copy log / Share log** buttons under the log.
   The log of the last sync is kept, so it is still there after Android closes the app.
 - **Encrypted storage.** Login tokens, the Trakt client secret and the webhook URL are encrypted with the Android Keystore.
 - **Account-switch safety.** If you connect a different Trakt or Simkl account, the sync memory is reset automatically.
 
 - **Unmatched-title retry.** When Simkl lists a title in `not_found`, the app re-sends just that title in other forms the
   Simkl docs describe, one step at a time, and stops at the first one that works: (1) every episode also carries Trakt's
-  TVDB episode id (Simkl: episode-level `ids.tvdb` takes precedence over season/number), (2) the other season numbering
-  (`use_tvdb_anime_seasons` flipped), (3) without specials / season 0 (Simkl does not map them), (4) movies re-sent as an
-  anime title. The form that worked is remembered and used first from then on. The log shows a `not_found sample` line
-  with Simkl's raw answer, so a stubborn title can be diagnosed. It never searches Simkl title by title: the docs say to
-  send ids plus title and year in the write itself. Turn it off in Settings if episodes ever land wrong.
+  TVDB episode id, (2) the other season numbering (`use_tvdb_anime_seasons` flipped), (3) without specials / season 0,
+  (4) the show in Simkl's `anime` list, (5-7) only the IMDb, only the TVDB or only the TMDB id (one wrong id can sink the
+  whole item), (8) title and year with no ids, (9) movies re-sent as an anime title. The form that worked is remembered and
+  used first from then on. The log shows a `not_found sample` line with Simkl's raw answer, so a stubborn title can be
+  diagnosed. A title only counts as matched when Simkl answered properly (it must contain an `added` section) and did not list it in
+  `not_found`; if a rejected item can't be traced to a title, the other items of that kind in the batch are checked again
+  instead of being assumed fine. Turn the whole retry off in Settings if episodes ever land wrong.
 - **Better reports.** The Discord report lists the titles sent (with episode counts) and the shows fixed by the retry.
   The preview lists every title that would be sent, with the watch-date range.
-- **Verify (Trakt vs Simkl).** Settings > Tools. Reads your Trakt watched movies and shows (2 read-only requests) and checks
+- **Verify (Trakt vs Simkl).** Tools > Verify. Reads your Trakt watched movies and shows (2 read-only requests) and checks
   each title on Simkl (100 per request). Shows complete / partly watched / missing, the biggest gaps, and missing movies.
-  The last result is kept and can be shared; it is also sent to Discord.
-- **Backup / restore.** Settings > Tools. Saves the sync memory (what was sent, unmatched titles, cache markers, options) to a
-  .json file you choose. No tokens, secrets or webhook. Restoring warns if it belongs to different accounts.
-- **Diagnostics.** Settings > Diagnostics. The app keeps `diagnostics.log` (events, every request's timing, errors, crashes,
+  The last result is kept and can be shared; it is also sent to Discord. The list is read as a stream, so even a huge library does not fill the phone's memory. Titles that *Fix gaps* already re-sent and that still differ (usually different episode numbering on Simkl) are not offered again.
+- **Backup / restore.** Tools > Backup. Saves the sync memory (what was sent, unmatched titles and their waits, cache markers, options) to a
+  .json file you choose. No logins, secrets or webhook; it does include your Client IDs. Restoring warns if it belongs to different accounts.
+- **Diagnostics.** Tools > Diagnostics. The app keeps `diagnostics.log` (events, every request's timing, errors, crashes,
   why Android closed the app, background job starts/stops) and `perf.csv` (one row per run: durations, request counts,
   memory, network, battery state). After a few days tap *Save diagnostics file* (one .zip) and send it for analysis.
   It contains no tokens, keys or webhook, but it does list the titles Simkl couldn't match.
@@ -112,7 +152,7 @@ in your Trakt account's connected apps.
   (reads the full Trakt history once, then sends only them). Run Verify again afterwards.
 - **Widget, tile and shortcuts.** A home-screen widget (last sync + Sync now / Stop), a Quick Settings tile
   (add it from the tile editor: tap to sync, tap again to stop), and long-press shortcuts on the app icon (Sync now, Preview).
-- **Automated tests.** The build runs unit tests first (date handling, batching, matching, the retry forms, the read-only Trakt guard, webhook and
+- **Automated tests.** The build runs unit tests first (dates, batching, matching, the retry forms, hold-back and wait times, the saved id lists and safe file writes, instant Stop, the read-only Trakt guard, webhook and
   backup checks) and prints a short summary in the "Test results" step. A failing test does not block the APK.
 
 ## API usage (follows the official Trakt and Simkl guidance)
@@ -125,9 +165,9 @@ in your Trakt account's connected apps.
   connected to the same account. The app reads `X-RateLimit-Remaining`, shows it in the log, and stops
   cleanly before the quota runs out. A short burst limit is retried after about a second; the daily
   limit is never retried: it stops and tells you.
-- Plays Simkl can't match are remembered and **not re-sent on every sync**. *Settings > Retry unmatched
-  plays* tries them again.
-- The app never polls in the background. It only talks to the services when you tap the button.
+- Plays Simkl can't match are remembered and **not re-sent on every sync** (see the waits above). *Tools > Retry them now*
+  tries them again right away.
+- The only background activity is the optional daily auto-sync (Settings). With it off, the app only talks to the services when you tap a button.
 - The sync log ends with the number of requests made.
 
 ## Privacy
@@ -135,3 +175,11 @@ in your Trakt account's connected apps.
 Keys, login tokens, the webhook and sync state stay in the app's private storage on your phone
 (secrets encrypted, no cloud backup). **Do not put your Trakt/Simkl keys in GitHub secrets or in the code:**
 this repo is public and the APK artifact can be downloaded by anyone.
+
+## Updating the project through GitHub
+
+This repo is updated by pushing a `.zip` to the repo root (the *Unzip* workflow extracts it). Two things to know:
+- Zip the *contents* of the project folder, so `app/`, `build.gradle` and `README.md` sit at the top of the zip.
+- If a zip holds a `REMOVE_FILES.txt`, the (updated) *Unzip* workflow deletes the old files it lists, so moved files do not
+  leave stale copies. Workflow files are not touched by the unzip step: paste `.github/workflows/unzip.yml` into the repo through
+  the GitHub web page once.
