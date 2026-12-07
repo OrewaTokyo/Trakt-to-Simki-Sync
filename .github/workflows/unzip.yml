@@ -1,6 +1,8 @@
 name: Unzip
 
 # Push a .zip to the repo root -> this extracts it over the repo and deletes the zip.
+# If the zip contains a file called REMOVE_FILES.txt (one path per line), those old files are deleted too,
+# so moving files into new folders never leaves stale copies behind. The list file is deleted afterwards.
 on:
   push:
     branches: [main]
@@ -28,6 +30,23 @@ jobs:
             unzip -o "$z" -x ".github/*" "__MACOSX/*"
             rm -f "$z"
           done
+
+      - name: Remove files listed in REMOVE_FILES.txt
+        run: |
+          if [ -f REMOVE_FILES.txt ]; then
+            while IFS= read -r f || [ -n "$f" ]; do
+              f="${f%$'\r'}"
+              case "$f" in
+                ""|\#*) continue ;;
+                /*|*..*|.git/*|.github/*) echo "Skipping unsafe path: $f"; continue ;;
+              esac
+              if [ -e "$f" ]; then
+                echo "Removing $f"
+                rm -rf -- "$f"
+              fi
+            done < REMOVE_FILES.txt
+            rm -f REMOVE_FILES.txt
+          fi
 
       - name: Commit changes
         run: |
