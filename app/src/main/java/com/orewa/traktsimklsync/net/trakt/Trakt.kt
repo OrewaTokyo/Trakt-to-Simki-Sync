@@ -8,6 +8,7 @@ import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.net.http.Cancel
 import com.orewa.traktsimklsync.net.http.Net
 import com.orewa.traktsimklsync.net.http.Resp
+import com.orewa.traktsimklsync.net.http.StreamResult
 import com.orewa.traktsimklsync.net.http.SyncError
 import org.json.JSONArray
 import org.json.JSONObject
@@ -94,7 +95,8 @@ object Trakt {
         throw SyncError("Trakt rejected the login. Tap 'Connect Trakt' again.")
     }
 
-    private fun <T> getStream(path: String, parse: (java.io.InputStream) -> T): T {
+    /** One streamed GET with login renewal and rate-limit handling. Returns the answer with its pagination header. */
+    private fun <T> getStreamPage(path: String, parse: (java.io.InputStream) -> T): StreamResult<T> {
         for (attempt in 0..1) {
             val token = ensureToken(attempt == 1)
             val r = Net.getStream(API + path, headers(token), parse)
@@ -103,11 +105,35 @@ object Trakt {
                 val wait = r.retryAfter ?: "a few"
                 throw SyncError("Trakt is rate limiting this app (about 1000 reads per 5 minutes). Try again in $wait seconds.")
             }
-            val v = r.value
-            if (r.status != 200 || v == null) throw SyncError("Trakt $path returned ${r.status}")
-            return v
+            if (r.status != 200 || r.value == null) throw SyncError("Trakt $path returned ${r.status}")
+            return r
         }
         throw SyncError("Trakt rejected the login. Tap 'Connect Trakt' again.")
+    }
+
+    /**
+     * Reads every page of one of Trakt's "watched" lists. Since July 2026 these answers are paginated (a request
+     * without page/limit returns only the first 100 items) and Trakt caps the page size, so the loop follows the
+     * X-Pagination-Page-Count header and stops on an empty page. Titles are de-duplicated by key.
+     */
+    private fun pagedWatched(path: String, limit: Int, extra: String, isMovie: Boolean): List<WatchedTitle> {
+        val out = LinkedHashMap<String, WatchedTitle>()
+        var page = 1
+        while (page <= 2000) {
+            Cancel.check()
+            val r = getStreamPage("$path?page=$page&limit=$limit$extra") { WatchedParser.parse(it, isMovie) }
+            val items = r.value ?: emptyList()
+            for (w in items) {
+                var k = w.key
+                if (k.endsWith(":")) k = k + "#" + out.size // no id at all: keep it, never merge it with another
+                out[k] = w
+            }
+            val pages = r.pageCount ?: 1
+            if (items.isEmpty() || page >= pages) break
+            page++
+            Cancel.sleep(200L)
+        }
+        return ArrayList(out.values)
     }
 
     /** Account name, used to notice when you connect a different Trakt account. "" if Trakt doesn't say. */
@@ -130,12 +156,10 @@ object Trakt {
     }
 
     /** Everything you have watched, one entry per movie (Verify). Read-only, streamed. */
-    fun watchedMovies(): List<WatchedTitle> =
-        getStream("/users/me/watched/movies") { WatchedParser.parse(it, true) }
+    fun watchedMovies(): List<WatchedTitle> = pagedWatched("/users/me/watched/movies", 250, "", true)
 
     /** Everything you have watched, one entry per show with its episode count (Verify). Read-only, streamed. */
-    fun watchedShows(): List<WatchedTitle> =
-        getStream("/users/me/watched/shows") { WatchedParser.parse(it, false) }
+    fun watchedShows(): List<WatchedTitle> = pagedWatched("/users/me/watched/shows", 100, "&extended=progress", false)
 
     /**
      * Every play in the account (or since [startAt]), all pages. Each page is reduced to lean [Play] objects

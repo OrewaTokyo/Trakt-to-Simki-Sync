@@ -138,7 +138,7 @@ in your Trakt account's connected apps.
   The preview lists every title that would be sent, with the watch-date range.
 - **Verify (Trakt vs Simkl).** Tools > Verify. Reads your Trakt watched movies and shows (2 read-only requests) and checks
   each title on Simkl (100 per request). Shows complete / partly watched / missing, the biggest gaps, and missing movies.
-  The last result is kept and can be shared; it is also sent to Discord. The list is read as a stream, so even a huge library does not fill the phone's memory. Titles that *Fix gaps* already re-sent and that still differ (usually different episode numbering on Simkl) are not offered again.
+  The last result is kept and can be shared; it is also sent to Discord. The lists are read page by page (Trakt only returns the first 100 titles per request since July 2026, and season details need `extended=progress`) and as a stream, so even a huge library does not fill the phone's memory. Titles that *Fix gaps* already re-sent and that still differ (usually different episode numbering on Simkl) are not offered again.
 - **Backup / restore.** Tools > Backup. Saves the sync memory (what was sent, unmatched titles and their waits, cache markers, options) to a
   .json file you choose. No logins, secrets or webhook; it does include your Client IDs. Restoring warns if it belongs to different accounts.
 - **Diagnostics.** Tools > Diagnostics. The app keeps `diagnostics.log` (events, every request's timing, errors, crashes,

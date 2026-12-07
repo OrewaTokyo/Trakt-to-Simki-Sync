@@ -108,12 +108,19 @@ object WatchedParser {
                 when (r.nextName()) {
                     "number" -> number = readInt(r)
                     "episodes" -> {
-                        r.beginArray()
-                        while (r.hasNext()) {
-                            r.skipValue()
-                            count++
+                        // normally a list of watched episodes; a plain number is accepted too
+                        when (r.peek()) {
+                            JsonToken.BEGIN_ARRAY -> {
+                                r.beginArray()
+                                while (r.hasNext()) {
+                                    r.skipValue()
+                                    count++
+                                }
+                                r.endArray()
+                            }
+                            JsonToken.NUMBER -> count = r.nextInt()
+                            else -> r.skipValue()
                         }
-                        r.endArray()
                     }
                     else -> r.skipValue()
                 }

@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-class StreamResult<T>(val status: Int, val value: T?, val retryAfter: String?)
+class StreamResult<T>(val status: Int, val value: T?, val retryAfter: String?, val pageCount: Int? = null)
 
 object Net {
     const val APP_NAME = "trakt-simkl-sync"
@@ -133,10 +133,11 @@ object Net {
                 for ((k, v) in headers) conn.setRequestProperty(k, v)
                 val status = conn.responseCode
                 val retryAfter = conn.getHeaderField("Retry-After")
+                val pageCount = conn.getHeaderField("X-Pagination-Page-Count")?.trim()?.toIntOrNull()
                 if (status == 200) {
                     val value = conn.inputStream.use { parse(it) }
                     Diag.http("GET", url, status, (System.nanoTime() - t0) / 1000000L, 0, attempt, "")
-                    return StreamResult(status, value, retryAfter)
+                    return StreamResult(status, value, retryAfter, pageCount)
                 }
                 Diag.http("GET", url, status, (System.nanoTime() - t0) / 1000000L, 0, attempt, "")
                 val retryable = status == 429 || status == 502 || status == 503 || status == 504
