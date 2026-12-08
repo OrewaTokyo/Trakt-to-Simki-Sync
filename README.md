@@ -7,8 +7,14 @@ No extra libraries: plain Kotlin + the Android SDK. Android 7.0+.
 
 ## The app
 
-Four tabs along the bottom (with icons):
+Five tabs along the bottom (with icons):
 - **Sync**: connection chips, a status card with the big *Preview* / *Sync now* buttons (and *Stop* with a progress percentage while running), a *Last sync* card, and three stat tiles.
+- **Dashboard**: today's Simkl requests against your plan's daily allowance (500 free, 1000 PRO, 10000 VIP; resets at
+  midnight US Eastern) and Trakt reads, a bar chart of requests per day (7 or 30 days), totals for the period (movies and
+  episodes added, syncs, success rate), library health (plays remembered, unmatched titles, gaps, last sync, auto-sync, next
+  deep check) and the history of every run (sync, auto-sync, preview, verify, repair) with its result, time, requests and
+  duration. Tap a run for its details. *Export CSV* saves the whole history; *Clear history* resets it. Every HTTP attempt is
+  counted, retries included, because the services count them too; the counters keep 90 days and the history the latest 300 runs.
 - **Log**: the activity log of the current or last run, shown in a list (fast even when it is long), colour-coded, with an *All / Problems only* switch and Copy / Share.
 - **Tools**: Doctor, Verify / Fix gaps, unmatched titles, sync memory (re-read / forget), backup and restore, diagnostics.
 - **Settings**: accounts and API keys, sync options (including how often the deep check runs), the Discord report, and an About card.
@@ -25,7 +31,8 @@ core/            the sync logic (no Android screens here)
   retry/           retry forms (RetryShape), the retry steps (RetryLadder), wait times (Cooldown)
   engine/          SyncEngine (runs one job at a time), SyncRun, VerifyRun
 data/            everything the app remembers
-  store/           settings + logins (Store), sync memory files (StateFiles), IdSet, safe file writes
+  store/           settings + logins (Store), sync memory files (StateFiles), IdSet, safe file writes,
+                   request counters (Usage), run history (RunLog)
   security/        Keystore encryption
   backup/          backup / restore file
 net/             everything that talks to the internet
@@ -44,8 +51,8 @@ report/          reporting
   doctor/          health checks
 ui/              the screen
   theme/           colours
-  kit/             shared view builders (cards, buttons, switches)
-  tabs/            Sync, Log, Tools, Settings
+  kit/             shared view builders (cards, buttons, switches) and the bar chart
+  tabs/            Sync, Dashboard, Log, Tools, Settings
   MainActivity.kt  navigation and button actions
 ```
 

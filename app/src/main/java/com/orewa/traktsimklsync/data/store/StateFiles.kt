@@ -18,6 +18,8 @@ object StateFiles {
 
     fun init(ctx: Context) {
         dir = ctx.applicationContext.filesDir
+        Usage.init(dir)
+        RunLog.init(dir)
     }
 
     private fun f(name: String): File = File(dir, name)

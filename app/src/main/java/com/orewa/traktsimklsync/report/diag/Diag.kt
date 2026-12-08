@@ -162,6 +162,7 @@ object Diag {
 
     /** One line per HTTP attempt. Only host + path are written (no query, no headers, no bodies). */
     fun http(method: String, url: String, status: Int, ms: Long, size: Int, attempt: Int, err: String) {
+        com.orewa.traktsimklsync.data.store.Usage.hit(url, status)
         var target = "?"
         try {
             val u = URL(url)

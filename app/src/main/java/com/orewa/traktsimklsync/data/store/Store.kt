@@ -198,6 +198,14 @@ object Store {
         get() = gl("last_episodes")
         set(v) = pl("last_episodes", v)
 
+    /** Simkl's own "requests left today" figure from its last answer, and the day it was read (US Eastern). */
+    var simklLeft: Int
+        get() = p.getInt("simkl_left", -1)
+        set(v) {
+            p.edit().putInt("simkl_left", v).putString("simkl_left_day", Usage.today()).apply()
+        }
+    val simklLeftDay: String get() = gs("simkl_left_day")
+
     /** The one-line result of the last real sync, shown on the Sync tab. */
     var lastMessage: String
         get() = gs("last_message")

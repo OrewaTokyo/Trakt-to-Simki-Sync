@@ -104,6 +104,8 @@ object Simkl {
             pace()
             posts.incrementAndGet()
             val r = Net.call("POST", url, mapOf("Authorization" to "Bearer $token"), json = body)
+            val left = r.header("x-ratelimit-remaining")?.toIntOrNull()
+            if (left != null) Store.simklLeft = left
             if (r.status == 401 && attempt == 0) continue
             if (r.status == 429 && r.body.contains("limit_exceeded")) {
                 val secs = r.header("retry-after")?.toLongOrNull()

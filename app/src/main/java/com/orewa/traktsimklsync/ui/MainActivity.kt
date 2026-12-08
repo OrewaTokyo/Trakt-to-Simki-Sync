@@ -28,8 +28,10 @@ import com.orewa.traktsimklsync.background.job.AutoSync
 import com.orewa.traktsimklsync.background.service.SyncService
 import com.orewa.traktsimklsync.core.engine.SyncEngine
 import com.orewa.traktsimklsync.data.backup.Backup
+import com.orewa.traktsimklsync.data.store.RunLog
 import com.orewa.traktsimklsync.data.store.StateFiles
 import com.orewa.traktsimklsync.data.store.Store
+import com.orewa.traktsimklsync.data.store.Usage
 import com.orewa.traktsimklsync.net.auth.Auth
 import com.orewa.traktsimklsync.net.http.SyncError
 import com.orewa.traktsimklsync.report.diag.Diag
@@ -38,6 +40,7 @@ import com.orewa.traktsimklsync.report.doctor.Check
 import com.orewa.traktsimklsync.report.doctor.Doctor
 import com.orewa.traktsimklsync.report.doctor.DoctorActions
 import com.orewa.traktsimklsync.ui.kit.UiKit
+import com.orewa.traktsimklsync.ui.tabs.DashboardTab
 import com.orewa.traktsimklsync.ui.tabs.LogTab
 import com.orewa.traktsimklsync.ui.tabs.SettingsTab
 import com.orewa.traktsimklsync.ui.tabs.SyncTab
@@ -56,6 +59,7 @@ class MainActivity : Activity(), Actions {
         private const val REQ_BACKUP = 201
         private const val REQ_RESTORE = 202
         private const val REQ_DIAG = 203
+        private const val REQ_CSV = 204
         const val ACTION_SYNC_NOW = "com.orewa.traktsimklsync.SYNC_NOW"
         const val ACTION_PREVIEW = "com.orewa.traktsimklsync.PREVIEW"
         private const val STATE_TAB = "tab"
@@ -66,6 +70,7 @@ class MainActivity : Activity(), Actions {
     private lateinit var kit: UiKit
 
     private lateinit var syncTab: SyncTab
+    private lateinit var dashboardTab: DashboardTab
     private lateinit var logTab: LogTab
     private lateinit var toolsTab: ToolsTab
     private lateinit var settingsTab: SettingsTab
@@ -110,13 +115,15 @@ class MainActivity : Activity(), Actions {
         }
 
         val ready = Store.traktConnected && Store.simklConnected
-        tab = if (savedInstanceState != null) savedInstanceState.getInt(STATE_TAB, 0) else (if (ready) 0 else 3)
+        tab = if (savedInstanceState != null) savedInstanceState.getInt(STATE_TAB, 0) else (if (ready) TAB_SYNC else TAB_SETTINGS)
 
         syncTab = SyncTab(kit, this)
+        dashboardTab = DashboardTab(kit, this)
         logTab = LogTab(kit, this)
         toolsTab = ToolsTab(kit, this)
         settingsTab = SettingsTab(kit, this)
         pages.add(syncTab.view)
+        pages.add(dashboardTab.view)
         pages.add(logTab.view)
         pages.add(toolsTab.view)
         pages.add(settingsTab.view)
@@ -129,8 +136,8 @@ class MainActivity : Activity(), Actions {
         val nav = LinearLayout(this)
         nav.orientation = LinearLayout.HORIZONTAL
         nav.setBackgroundColor(pal.panel)
-        val names = listOf("Sync", "Log", "Tools", "Settings")
-        val icons = listOf(R.drawable.ic_nav_sync, R.drawable.ic_nav_log, R.drawable.ic_nav_tools, R.drawable.ic_nav_settings)
+        val names = listOf("Sync", "Dashboard", "Log", "Tools", "Settings")
+        val icons = listOf(R.drawable.ic_nav_sync, R.drawable.ic_nav_dashboard, R.drawable.ic_nav_log, R.drawable.ic_nav_tools, R.drawable.ic_nav_settings)
         for (i in names.indices) {
             val item = LinearLayout(this)
             item.orientation = LinearLayout.VERTICAL
@@ -176,7 +183,8 @@ class MainActivity : Activity(), Actions {
             navIcons[k].setColorFilter(if (on) pal.accent else pal.muted)
             navPills[k].background = if (on) kit.rounded((pal.accent and 0x00FFFFFF) or 0x26000000, 16) else null
         }
-        if (i == 1) {
+        if (i == TAB_DASHBOARD) dashboardTab.render(true)
+        if (i == TAB_LOG) {
             logTab.render()
             logTab.scrollToEnd()
         }
@@ -188,7 +196,7 @@ class MainActivity : Activity(), Actions {
     }
 
     override fun onBackPressed() {
-        if (tab != 0) selectTab(0) else super.onBackPressed()
+        if (tab != TAB_SYNC) selectTab(TAB_SYNC) else super.onBackPressed()
     }
 
     override fun onResume() {
@@ -343,7 +351,7 @@ class MainActivity : Activity(), Actions {
         i.action = null
         if (!Store.traktConnected || !Store.simklConnected) {
             toast("Connect Trakt and Simkl first.")
-            selectTab(3)
+            selectTab(TAB_SETTINGS)
             return
         }
         if (SyncEngine.running) {
@@ -357,6 +365,24 @@ class MainActivity : Activity(), Actions {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIntent(intent)
+    }
+
+    // -------------------------------------------------------------- dashboard
+
+    override fun exportHistory() {
+        if (RunLog.load().isEmpty()) {
+            toast("No history to export yet.")
+            return
+        }
+        pickSave("trakt-simkl-history-" + stampName(false) + ".csv", "text/csv", REQ_CSV)
+    }
+
+    override fun clearHistory() {
+        confirm("Clear the run history and the daily request counters? Your sync memory is not touched.", "Clear") {
+            RunLog.clear()
+            Usage.clear()
+            dashboardTab.render(true)
+        }
     }
 
     // -------------------------------------------------------------- log
@@ -390,11 +416,11 @@ class MainActivity : Activity(), Actions {
     private fun doctorActions(): DoctorActions = DoctorActions(
         openKeys = {
             settingsTab.keysOpen = true
-            selectTab(3)
+            selectTab(TAB_SETTINGS)
             render()
         },
         reconnect = { svc ->
-            selectTab(3)
+            selectTab(TAB_SETTINGS)
             onConnect(svc)
         },
         askNotifications = { askNotifications() },
@@ -433,7 +459,7 @@ class MainActivity : Activity(), Actions {
             saveKeysFromForm()
             val started = SyncEngine.startVerify { r -> ui.post { toast(r.message) } }
             if (!started) toast("Something is already running.")
-            selectTab(1)
+            selectTab(TAB_LOG)
             render()
         }
     }
@@ -470,7 +496,7 @@ class MainActivity : Activity(), Actions {
                 SyncEngine.startRepair()
             }
             ui.postDelayed({ render() }, 4200L)
-            selectTab(1)
+            selectTab(TAB_LOG)
             render()
         }
     }
@@ -565,6 +591,8 @@ class MainActivity : Activity(), Actions {
         val uri = data.data ?: return
         if (requestCode == REQ_BACKUP) {
             writeTo(uri, "Backup saved.") { Backup.export().toByteArray(Charsets.UTF_8) }
+        } else if (requestCode == REQ_CSV) {
+            writeTo(uri, "History saved.") { RunLog.toCsv(RunLog.load()).toByteArray(Charsets.UTF_8) }
         } else if (requestCode == REQ_DIAG) {
             writeTo(uri, "Diagnostics file saved.") { Diag.buildZip() }
         } else if (requestCode == REQ_RESTORE) {
@@ -645,7 +673,8 @@ class MainActivity : Activity(), Actions {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         syncTab.render(s)
-        if (tab == 1) logTab.render()
+        if (tab == TAB_LOG) logTab.render()
+        if (tab == TAB_DASHBOARD) dashboardTab.render()
         toolsTab.render(running, s.ready)
         settingsTab.render(s.traktOn, s.simklOn, s.traktBroken, s.simklBroken)
     }

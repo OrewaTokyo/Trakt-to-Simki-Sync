@@ -1,8 +1,11 @@
 package com.orewa.traktsimklsync.core.engine
 
 import com.orewa.traktsimklsync.core.model.SyncResult
+import com.orewa.traktsimklsync.data.store.RunLog
+import com.orewa.traktsimklsync.data.store.RunRecord
 import com.orewa.traktsimklsync.data.store.StateFiles
 import com.orewa.traktsimklsync.data.store.Store
+import com.orewa.traktsimklsync.data.store.Usage
 import com.orewa.traktsimklsync.net.http.Cancel
 import com.orewa.traktsimklsync.net.http.Guard
 import com.orewa.traktsimklsync.net.http.StopRequested
@@ -105,6 +108,25 @@ object SyncEngine {
         }
     }
 
+    /** Adds the finished run to the dashboard history and saves the day's request counters. */
+    private fun recordRun(kind: String, source: String, r: SyncResult, startedMs: Long) {
+        try {
+            val sent = kind == "sync" || kind == "repair"
+            RunLog.append(
+                RunRecord(
+                    at = System.currentTimeMillis(), kind = kind, source = source, ok = r.ok, stopped = r.stopped,
+                    message = r.message, movies = if (sent) r.movies else 0, episodes = if (sent) r.episodes else 0,
+                    read = r.read, toSend = r.toSend, unmatched = r.unmatched.size, rescued = r.rescued.size,
+                    traktReads = Guard.traktReads.get(), simklWrites = Simkl.posts.get(),
+                    seconds = ((System.currentTimeMillis() - startedMs) / 1000L).toInt(), mode = Diag.mode
+                )
+            )
+            Usage.flush()
+        } catch (e: Exception) {
+            // the history is a convenience
+        }
+    }
+
     private fun reportVerify(r: SyncResult) {
         try {
             if (!Discord.configured() || r.detail.isEmpty()) return
@@ -169,6 +191,7 @@ object SyncEngine {
                 if (kind == "sync" || kind == "repair") reportToDiscord(source, result, startedMs)
                 if (kind == "verify") reportVerify(result)
                 Diag.endRun(source, result, Guard.traktReads.get(), Simkl.posts.get())
+                recordRun(kind, source, result, startedMs)
                 if (kind != "preview") StateFiles.saveLastLog(text())
                 if (kind == "sync" && !result.stopped) {
                     Store.lastMessage = if (result.ok) result.message else "Failed: " + result.message

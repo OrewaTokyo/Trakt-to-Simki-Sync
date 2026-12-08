@@ -10,6 +10,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.ui.Actions
+import com.orewa.traktsimklsync.ui.TAB_SETTINGS
 import com.orewa.traktsimklsync.ui.ViewState
 import com.orewa.traktsimklsync.ui.kit.Kind
 import com.orewa.traktsimklsync.ui.kit.UiKit
@@ -77,7 +78,7 @@ class SyncTab(private val kit: UiKit, private val act: Actions) {
         hero.addView(idleRow, kit.lp(18, 0))
         stopBtn = kit.btn("Stop", Kind.DANGER) { act.stopSync() }
         hero.addView(stopBtn, kit.lp(18, 0))
-        connectBtn = kit.btn("Open Settings", Kind.PRIMARY) { act.selectTab(3) }
+        connectBtn = kit.btn("Open Settings", Kind.PRIMARY) { act.selectTab(TAB_SETTINGS) }
         hero.addView(connectBtn, kit.lp(18, 0))
         body.addView(hero, kit.lp(16, 14))
 
