@@ -1,0 +1,124 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "build.gradle"
+      - "settings.gradle"
+      - "gradle.properties"
+      - ".github/workflows/build-apk.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check project files are at the repo root
+        run: |
+          echo "Repo root contains:"
+          ls -la
+          for f in settings.gradle build.gradle app/build.gradle app/src/main/AndroidManifest.xml; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing $f - the project files are not at the repo root"
+              exit 1
+            fi
+          done
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Make sure the Android SDK platform is installed
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKM" ]; then
+            yes | "$SDKM" --licenses > /dev/null || true
+            "$SDKM" "platforms;android-34" "build-tools;34.0.0"
+          else
+            echo "sdkmanager not found; relying on Gradle to download the SDK"
+          fi
+
+      - name: Prepare signing (only if the KEYSTORE_BASE64 secret exists)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "BUILD_TASK=assembleRelease" >> "$GITHUB_ENV"
+            echo "APK_PATH=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+            echo "Building a signed release APK"
+          else
+            echo "BUILD_TASK=assembleDebug" >> "$GITHUB_ENV"
+            echo "APK_PATH=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+            echo "No keystore secret: building a debug-signed APK"
+          fi
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Unit tests
+        id: tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --console=plain 2>&1 | tee test.log
+
+      - name: Test results
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, re
+          import xml.etree.ElementTree as ET
+          files = glob.glob("app/build/test-results/testDebugUnitTest/*.xml")
+          if not files:
+              print("TESTS DID NOT RUN (probably a compile error in the tests or the app). The APK build continues.")
+              for line in open("test.log", errors="replace"):
+                  if line.startswith("e: "):
+                      print(line.strip()[:300])
+          else:
+              total = failed = skipped = 0
+              bad = []
+              for f in files:
+                  root = ET.parse(f).getroot()
+                  for case in root.iter("testcase"):
+                      total += 1
+                      if case.find("failure") is not None or case.find("error") is not None:
+                          failed += 1
+                          bad.append(case.get("classname", "") + "." + case.get("name", ""))
+                      elif case.find("skipped") is not None:
+                          skipped += 1
+              print("Unit tests: %d run, %d failed, %d skipped" % (total, failed, skipped))
+              for b in bad:
+                  print("  FAILED: " + b)
+              if failed == 0:
+                  print("All unit tests passed.")
+          PY
+
+      - name: Build
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          gradle "$BUILD_TASK" --console=plain 2>&1 | tee build.log
+
+      - name: Show compile errors
+        if: failure()
+        run: |
+          echo "=== Kotlin compile errors (lines starting with 'e:') ==="
+          grep -E "^e: " build.log | sed 's#file:///home/runner/work/[^/]*/[^/]*/##' | head -60 || true
+          echo "=== other errors ==="
+          grep -E "error:|FAILURE|What went wrong" -A3 build.log | head -40 || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TraktSimklSync-apk
+          path: ${{ env.APK_PATH }}

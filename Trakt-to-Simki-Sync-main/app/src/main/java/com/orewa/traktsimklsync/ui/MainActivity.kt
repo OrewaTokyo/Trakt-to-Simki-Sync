@@ -1,0 +1,765 @@
+package com.orewa.traktsimklsync.ui
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.orewa.traktsimklsync.R
+import com.orewa.traktsimklsync.background.job.AutoSync
+import com.orewa.traktsimklsync.background.service.SyncService
+import com.orewa.traktsimklsync.core.engine.SyncEngine
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
+import com.orewa.traktsimklsync.data.backup.Backup
+import com.orewa.traktsimklsync.data.store.RunLog
+import com.orewa.traktsimklsync.data.store.StateFiles
+import com.orewa.traktsimklsync.data.store.Store
+import com.orewa.traktsimklsync.data.store.Usage
+import com.orewa.traktsimklsync.net.auth.Auth
+import com.orewa.traktsimklsync.net.http.SyncError
+import com.orewa.traktsimklsync.report.diag.Diag
+import com.orewa.traktsimklsync.report.discord.Discord
+import com.orewa.traktsimklsync.report.doctor.Check
+import com.orewa.traktsimklsync.report.doctor.Doctor
+import com.orewa.traktsimklsync.report.doctor.DoctorActions
+import com.orewa.traktsimklsync.ui.kit.UiKit
+import com.orewa.traktsimklsync.ui.tabs.DashboardTab
+import com.orewa.traktsimklsync.ui.tabs.LogTab
+import com.orewa.traktsimklsync.ui.tabs.SettingsTab
+import com.orewa.traktsimklsync.ui.tabs.SyncTab
+import com.orewa.traktsimklsync.ui.tabs.ToolsTab
+import com.orewa.traktsimklsync.ui.theme.Palette
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * The only screen. Four tabs (Sync, Log, Tools, Settings) built in code; each tab is its own class in ui/tabs.
+ * This class owns the navigation, the redraw loop and everything the buttons do.
+ */
+class MainActivity : Activity(), Actions {
+    companion object {
+        private const val REQ_BACKUP = 201
+        private const val REQ_RESTORE = 202
+        private const val REQ_DIAG = 203
+        private const val REQ_CSV = 204
+        const val ACTION_SYNC_NOW = "com.orewa.traktsimklsync.SYNC_NOW"
+        const val ACTION_PREVIEW = "com.orewa.traktsimklsync.PREVIEW"
+        private const val STATE_TAB = "tab"
+    }
+
+    private val ui = Handler(Looper.getMainLooper())
+    private lateinit var pal: Palette
+    private lateinit var kit: UiKit
+
+    private lateinit var syncTab: SyncTab
+    private lateinit var dashboardTab: DashboardTab
+    private lateinit var logTab: LogTab
+    private lateinit var toolsTab: ToolsTab
+    private lateinit var settingsTab: SettingsTab
+
+    private val pages = ArrayList<View>()
+    private val navIcons = ArrayList<ImageView>()
+    private val navLabels = ArrayList<TextView>()
+    private val navPills = ArrayList<View>()
+
+    private var tab = 0
+    private var startingUntil = 0L
+    private var renderPending = false
+
+    /** Redraws at most every 250 ms, so a busy sync log does not make the screen lag. */
+    private val refresh: () -> Unit = {
+        ui.post {
+            if (!renderPending) {
+                renderPending = true
+                ui.postDelayed({
+                    renderPending = false
+                    render()
+                }, 250L)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- building
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Store.init(this)
+        Diag.init(this)
+        AutoSync.apply(this)
+
+        pal = Palette.of(this)
+        kit = UiKit(this, pal)
+
+        window.statusBarColor = pal.bg
+        window.navigationBarColor = pal.panel
+        if (!pal.night && Build.VERSION.SDK_INT >= 23) {
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        }
+
+        val ready = Store.traktConnected && SimklAccounts.anyConnected()
+        tab = if (savedInstanceState != null) savedInstanceState.getInt(STATE_TAB, 0) else (if (ready) TAB_SYNC else TAB_SETTINGS)
+
+        syncTab = SyncTab(kit, this)
+        dashboardTab = DashboardTab(kit, this)
+        logTab = LogTab(kit, this)
+        toolsTab = ToolsTab(kit, this)
+        settingsTab = SettingsTab(kit, this)
+        pages.add(syncTab.view)
+        pages.add(dashboardTab.view)
+        pages.add(logTab.view)
+        pages.add(toolsTab.view)
+        pages.add(settingsTab.view)
+
+        val content = FrameLayout(this)
+        for (p in pages) {
+            content.addView(p, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+
+        val nav = LinearLayout(this)
+        nav.orientation = LinearLayout.HORIZONTAL
+        nav.setBackgroundColor(pal.panel)
+        val names = listOf("Sync", "Dashboard", "Log", "Tools", "Settings")
+        val icons = listOf(R.drawable.ic_nav_sync, R.drawable.ic_nav_dashboard, R.drawable.ic_nav_log, R.drawable.ic_nav_tools, R.drawable.ic_nav_settings)
+        for (i in names.indices) {
+            val item = LinearLayout(this)
+            item.orientation = LinearLayout.VERTICAL
+            item.gravity = Gravity.CENTER_HORIZONTAL
+            item.setPadding(0, kit.dp(8), 0, kit.dp(8))
+            item.contentDescription = names[i]
+
+            val pill = FrameLayout(this)
+            val icon = ImageView(this)
+            icon.setImageResource(icons[i])
+            pill.addView(icon, FrameLayout.LayoutParams(kit.dp(24), kit.dp(24), Gravity.CENTER))
+            item.addView(pill, LinearLayout.LayoutParams(kit.dp(56), kit.dp(32)))
+            val label = kit.text(names[i], 12f, pal.muted, true)
+            label.gravity = Gravity.CENTER
+            label.setPadding(0, kit.dp(2), 0, 0)
+            item.addView(label, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            item.setOnClickListener { selectTab(i) }
+            navIcons.add(icon)
+            navLabels.add(label)
+            navPills.add(pill)
+            nav.addView(item, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(pal.bg)
+        root.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(kit.thinLine(), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, kit.dp(1)))
+        root.addView(nav, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        setContentView(root)
+
+        selectTab(tab)
+        render()
+        if (savedInstanceState == null) handleIntent(intent)
+    }
+
+    override fun selectTab(i: Int) {
+        tab = i
+        for (k in pages.indices) {
+            val on = k == i
+            pages[k].visibility = if (on) View.VISIBLE else View.GONE
+            navLabels[k].setTextColor(if (on) pal.accent else pal.muted)
+            navIcons[k].setColorFilter(if (on) pal.accent else pal.muted)
+            navPills[k].background = if (on) kit.rounded((pal.accent and 0x00FFFFFF) or 0x26000000, 16) else null
+        }
+        if (i == TAB_DASHBOARD) dashboardTab.render(true)
+        if (i == TAB_LOG) {
+            logTab.render()
+            logTab.scrollToEnd()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_TAB, tab)
+    }
+
+    override fun onBackPressed() {
+        if (tab != TAB_SYNC) selectTab(TAB_SYNC) else super.onBackPressed()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Auth.onChange = refresh
+        SyncEngine.addListener(refresh)
+        render()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        Auth.onChange = null
+        SyncEngine.removeListener(refresh)
+    }
+
+    // -------------------------------------------------------------- helpers
+
+    private fun toast(msg: String) = kit.toast(msg)
+
+    private fun confirm(message: String, yes: String, action: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setMessage(message)
+            .setPositiveButton(yes) { _, _ -> action() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    override fun askNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 71)
+        }
+    }
+
+    private fun copyText(label: String, body: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, body))
+        toast("Copied.")
+    }
+
+    private fun shareText(subject: String, body: String) {
+        val i = Intent(Intent.ACTION_SEND)
+        i.type = "text/plain"
+        i.putExtra(Intent.EXTRA_SUBJECT, subject)
+        i.putExtra(Intent.EXTRA_TEXT, body)
+        try {
+            startActivity(Intent.createChooser(i, "Share"))
+        } catch (e: ActivityNotFoundException) {
+            toast("Nothing to share with.")
+        }
+    }
+
+    private fun stampName(withTime: Boolean): String =
+        SimpleDateFormat(if (withTime) "yyyyMMdd-HHmm" else "yyyyMMdd", Locale.US).format(Date())
+
+    // -------------------------------------------------------------- keys
+
+    override fun saveKeysFromForm() {
+        val note = settingsTab.saveKeys()
+        if (note.isNotEmpty()) toast(note)
+    }
+
+    /** Returns false (and saves nothing) if the text is not a Discord webhook URL. Empty turns reports off. */
+    override fun saveWebhook(): Boolean {
+        val v = settingsTab.webhookText()
+        if (v.isNotEmpty() && !Discord.isValid(v)) {
+            toast("That is not a Discord webhook URL. It should look like https://discord.com/api/webhooks/123/abc")
+            return false
+        }
+        try {
+            Store.discordWebhook = v
+        } catch (e: SyncError) {
+            toast(e.message ?: "Could not save the webhook.")
+            return false
+        }
+        toast(if (v.isEmpty()) "Discord reports are off." else "Webhook saved.")
+        return true
+    }
+
+    override fun sendTestReport() {
+        if (!saveWebhook()) return
+        if (!Discord.configured()) {
+            toast("Paste a webhook URL first.")
+            return
+        }
+        Thread {
+            val err = Discord.sendTest()
+            runOnUiThread {
+                toast(if (err == null) "Test message sent." else "Could not send: $err")
+            }
+        }.start()
+    }
+
+    // -------------------------------------------------------------- accounts
+
+    override fun onConnect(svc: String) {
+        saveKeysFromForm()
+        val err = Auth.start(svc)
+        if (err != null) toast(err)
+    }
+
+    /** The name to show for a login key: "Trakt", or the Simkl account's own name. */
+    private fun nameOf(svc: String): String =
+        if (svc == Auth.TRAKT) "Trakt" else (SimklAccounts.get(svc.removePrefix("simkl:"))?.label ?: "Simkl")
+
+    override fun onDisconnect(svc: String) {
+        confirm("Disconnect " + nameOf(svc) + "?", "Disconnect") { Auth.disconnect(svc) }
+    }
+
+    override fun onAddSimklAccount() {
+        saveKeysFromForm()
+        val acc = SimklAccounts.add()
+        toast("Added '" + acc.label + "'. Paste its Client ID, save, then tap Connect.")
+        render()
+    }
+
+    override fun onRenameSimklAccount(accountId: String) {
+        val acc = SimklAccounts.get(accountId) ?: return
+        val input = EditText(this)
+        input.setText(acc.label)
+        input.setSelection(input.text.length)
+        input.setSingleLine(true)
+        AlertDialog.Builder(this)
+            .setTitle("Name of this Simkl account")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val v = input.text.toString().trim()
+                if (v.isEmpty()) {
+                    toast("The name can't be empty.")
+                } else {
+                    saveKeysFromForm()
+                    acc.label = v
+                    render()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    override fun onRemoveSimklAccount(accountId: String) {
+        val acc = SimklAccounts.get(accountId) ?: return
+        if (SyncEngine.running) {
+            toast("Wait for the running sync to finish first.")
+            return
+        }
+        confirm(
+            "Remove '" + acc.label + "'? Its login and sync memory on this phone are deleted. " +
+                "Your Simkl account and its history on Simkl are not touched.",
+            "Remove"
+        ) {
+            saveKeysFromForm()
+            Auth.drop(Auth.simklKey(accountId))
+            SimklAccounts.remove(accountId)
+            render()
+        }
+    }
+
+    override fun onOpenLink(svc: String, url: String) {
+        if (!url.startsWith("https://")) return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: ActivityNotFoundException) {
+            toast("No browser found.")
+        }
+    }
+
+    override fun onCopyCode(code: String) = copyText("code", code)
+
+    // -------------------------------------------------------------- sync
+
+    override fun confirmSync() {
+        val n = SimklAccounts.usable().size
+        val where = if (n > 1) "all $n connected Simkl accounts" else "Simkl"
+        confirm("Send your Trakt history to $where now?", "Sync") { startSync(false) }
+    }
+
+    override fun startPreview() = startSync(true)
+
+    override fun stopSync() = SyncEngine.cancel()
+
+    private fun startSync(preview: Boolean) {
+        saveKeysFromForm()
+        if (preview) {
+            SyncEngine.start(true, "Preview")
+        } else {
+            askNotifications()
+            startingUntil = System.currentTimeMillis() + 4000L
+            try {
+                SyncService.start(this, false)
+            } catch (e: Exception) {
+                // If Android refuses the background service, still sync (it just stops if you leave the app).
+                toast("Could not start the background service; syncing inside the app instead.")
+                SyncEngine.start(false, "Manual")
+            }
+            ui.postDelayed({ render() }, 4200L)
+        }
+        render()
+    }
+
+    /** Home-screen shortcuts ("Sync now" / "Preview") arrive here. A real sync is confirmed first, so another app cannot start one silently. */
+    private fun handleIntent(i: Intent?) {
+        if (i == null) return
+        val action = i.action
+        if (action != ACTION_SYNC_NOW && action != ACTION_PREVIEW) return
+        i.action = null
+        if (!Store.traktConnected || !SimklAccounts.anyConnected()) {
+            toast("Connect Trakt and a Simkl account first.")
+            selectTab(TAB_SETTINGS)
+            return
+        }
+        if (SyncEngine.running) {
+            toast("A sync is already running.")
+            return
+        }
+        if (action == ACTION_PREVIEW) startSync(true) else confirmSync()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    // -------------------------------------------------------------- dashboard
+
+    override fun exportHistory() {
+        if (RunLog.load().isEmpty()) {
+            toast("No history to export yet.")
+            return
+        }
+        pickSave("trakt-simkl-history-" + stampName(false) + ".csv", "text/csv", REQ_CSV)
+    }
+
+    override fun clearHistory() {
+        confirm("Clear the run history and the daily request counters? Your sync memory is not touched.", "Clear") {
+            RunLog.clear()
+            Usage.clear()
+            dashboardTab.render(true)
+        }
+    }
+
+    // -------------------------------------------------------------- log
+
+    private fun logText(): String = SyncEngine.text().ifEmpty { StateFiles.loadLastLog() }
+
+    override fun copyLog() {
+        val t = logText()
+        if (t.isEmpty()) toast("The log is empty.") else copyText("Sync log", t)
+    }
+
+    override fun shareLog() {
+        val t = logText()
+        if (t.isEmpty()) toast("The log is empty.") else shareText("Trakt to Simkl sync log", t)
+    }
+
+    // -------------------------------------------------------------- tools
+
+    private fun openBatterySettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        } catch (e: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            } catch (e2: Exception) {
+                toast("Open Android Settings > Battery and allow unrestricted use for this app.")
+            }
+        }
+    }
+
+    private fun doctorActions(): DoctorActions = DoctorActions(
+        openKeys = {
+            settingsTab.keysOpen = true
+            selectTab(TAB_SETTINGS)
+            render()
+        },
+        reconnect = { svc ->
+            selectTab(TAB_SETTINGS)
+            onConnect(svc)
+        },
+        askNotifications = { askNotifications() },
+        openBatterySettings = { openBatterySettings() },
+        rescheduleJob = {
+            AutoSync.apply(this, true)
+            toast("Auto-sync rescheduled.")
+            runDoctor()
+        },
+        sendDiscordTest = { sendTestReport() },
+        saveDiagnostics = { pickDiag() }
+    )
+
+    override fun runDoctor() {
+        saveKeysFromForm()
+        toolsTab.showChecking()
+        Thread {
+            val checks = try {
+                Doctor.run(this, doctorActions())
+            } catch (e: Exception) {
+                listOf(Check("Doctor", Check.BAD, "The check itself failed: " + (e.message ?: e.toString())))
+            }
+            runOnUiThread {
+                toolsTab.showChecks(checks)
+                toolsTab.setDoctorEnabled(!SyncEngine.running)
+            }
+        }.start()
+    }
+
+    override fun onVerify() {
+        confirm(
+            "Compare your Trakt watched lists with Simkl? It reads two lists from Trakt and checks your titles on Simkl in " +
+                "batches of 100 (a few dozen requests; free accounts get 500 a day). Nothing is changed.",
+            "Verify"
+        ) {
+            saveKeysFromForm()
+            val started = SyncEngine.startVerify { r -> ui.post { toast(r.message) } }
+            if (!started) toast("Something is already running.")
+            selectTab(TAB_LOG)
+            render()
+        }
+    }
+
+    /** Texts of every account that has one, each under the account's name when there are several. */
+    private fun perAccountText(load: (com.orewa.traktsimklsync.data.accounts.SimklAccount) -> String): String {
+        val all = SimklAccounts.all()
+        val sb = StringBuilder()
+        for (a in all) {
+            val t = load(a)
+            if (t.isEmpty()) continue
+            if (sb.isNotEmpty()) sb.append("\n\n")
+            if (all.size > 1) sb.append("== ").append(a.label).append(" ==\n")
+            sb.append(t)
+        }
+        return sb.toString()
+    }
+
+    override fun showVerify() {
+        val body = perAccountText { it.files.loadVerify() }
+        if (body.isEmpty()) {
+            toast("No verify result yet.")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Last verify result")
+            .setMessage(body)
+            .setPositiveButton("Share") { _, _ -> shareText("Trakt vs Simkl verify", body) }
+            .setNeutralButton("Copy") { _, _ -> copyText("Verify result", body) }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    override fun onFixGaps() {
+        val n = SimklAccounts.gapTotal()
+        val some = SimklAccounts.all().count { it.gapCount > 0L }
+        val per = if (some > 1) " (in $some Simkl accounts)" else ""
+        confirm(
+            "Re-send the $n title(s) Verify found gaps in$per? This reads your full Trakt history once (about 15 Trakt requests) " +
+                "and sends only those titles to the account that is missing them.",
+            "Fix gaps"
+        ) {
+            saveKeysFromForm()
+            askNotifications()
+            startingUntil = System.currentTimeMillis() + 4000L
+            try {
+                SyncService.start(this, false, "repair", "Repair")
+            } catch (e: Exception) {
+                toast("Could not start the background service; repairing inside the app instead.")
+                SyncEngine.startRepair()
+            }
+            ui.postDelayed({ render() }, 4200L)
+            selectTab(TAB_LOG)
+            render()
+        }
+    }
+
+    override fun showUnmatched() {
+        val all = SimklAccounts.all()
+        val sb = StringBuilder()
+        var count = 0
+        var waiting = 0
+        for (a in all) {
+            val m = a.files.loadUnmatchedTitles()
+            if (m.isEmpty()) continue
+            count += m.size
+            waiting += a.files.loadUnmatchedMeta().size
+            if (sb.isNotEmpty()) sb.append("\n")
+            if (all.size > 1) sb.append("== ").append(a.label).append(" ==\n")
+            for (e in m.entries.sortedByDescending { it.value }) {
+                sb.append("\u2022 ").append(e.key).append(" - ").append(e.value).append(" plays\n")
+            }
+        }
+        if (count == 0) {
+            toast("No unmatched titles.")
+            return
+        }
+        val body = sb.toString().trim()
+        AlertDialog.Builder(this)
+            .setTitle("Simkl could not match ($count)")
+            .setMessage(body + (if (waiting > 0) "\n\n$waiting title(s) are waiting before their next automatic try." else ""))
+            .setPositiveButton("Share") { _, _ -> shareText("Unmatched titles", body) }
+            .setNeutralButton("Copy") { _, _ -> copyText("Unmatched titles", body) }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    override fun onRecheck() {
+        confirm("Next sync will read your full Trakt history again (plays already sent are skipped). This applies to every Simkl account.", "OK") {
+            SimklAccounts.resetAllCursors()
+            render()
+        }
+    }
+
+    override fun onRetryUnmatched() {
+        confirm("Try the plays Simkl could not match again on the next sync? This re-reads your full Trakt history, for every Simkl account.", "Retry") {
+            SimklAccounts.clearAllUnmatched()
+            render()
+        }
+    }
+
+    override fun onReset() {
+        confirm(
+            "Forget which plays were already synced, for every Simkl account? The next sync sends everything again; Simkl skips plays it already has.",
+            "Forget"
+        ) {
+            SimklAccounts.forgetAll()
+            render()
+        }
+    }
+
+    // -------------------------------------------------------------- files
+
+    override fun pickBackup() = pickSave("trakt-simkl-backup-" + stampName(false) + ".json", "application/json", REQ_BACKUP)
+
+    override fun pickDiag() = pickSave("trakt-simkl-diagnostics-" + stampName(true) + ".zip", "application/zip", REQ_DIAG)
+
+    override fun pickRestore() = pickOpen(REQ_RESTORE)
+
+    override fun shareDiagSummary() {
+        Thread {
+            val t = Diag.reportText()
+            runOnUiThread { shareText("Trakt to Simkl diagnostics summary", t) }
+        }.start()
+    }
+
+    private fun pickSave(name: String, mime: String, code: Int) {
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = mime
+        i.putExtra(Intent.EXTRA_TITLE, name)
+        try {
+            startActivityForResult(i, code)
+        } catch (e: ActivityNotFoundException) {
+            toast("No file picker found.")
+        }
+    }
+
+    private fun pickOpen(code: Int) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = "*/*"
+        try {
+            startActivityForResult(i, code)
+        } catch (e: ActivityNotFoundException) {
+            toast("No file picker found.")
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data == null) return
+        val uri = data.data ?: return
+        if (requestCode == REQ_BACKUP) {
+            writeTo(uri, "Backup saved.") { Backup.export().toByteArray(Charsets.UTF_8) }
+        } else if (requestCode == REQ_CSV) {
+            writeTo(uri, "History saved.") { RunLog.toCsv(RunLog.load()).toByteArray(Charsets.UTF_8) }
+        } else if (requestCode == REQ_DIAG) {
+            writeTo(uri, "Diagnostics file saved.") { Diag.buildZip() }
+        } else if (requestCode == REQ_RESTORE) {
+            readBackup(uri)
+        }
+    }
+
+    /** Builds the bytes and writes them to the chosen file, off the main thread. */
+    private fun writeTo(uri: Uri, okMsg: String, produce: () -> ByteArray) {
+        Thread {
+            val err = try {
+                val bytes = produce()
+                val os = contentResolver.openOutputStream(uri)
+                if (os == null) {
+                    "Could not open the file."
+                } else {
+                    os.use { it.write(bytes) }
+                    ""
+                }
+            } catch (e: Exception) {
+                e.message ?: e.toString()
+            }
+            runOnUiThread { toast(if (err.isEmpty()) okMsg else "Failed: $err") }
+        }.start()
+    }
+
+    private fun readBackup(uri: Uri) {
+        Thread {
+            try {
+                val stream = contentResolver.openInputStream(uri) ?: throw SyncError("Could not open the file.")
+                val text = stream.use { String(it.readBytes(), Charsets.UTF_8) }
+                val s = Backup.parse(text)
+                runOnUiThread { confirmRestore(s) }
+            } catch (e: Exception) {
+                runOnUiThread { toast("Could not read the backup: " + (e.message ?: e.toString())) }
+            }
+        }.start()
+    }
+
+    private fun confirmRestore(s: Backup.Summary) {
+        if (SyncEngine.running) {
+            toast("Wait for the running sync to finish first.")
+            return
+        }
+        val diff = Backup.mismatch(s)
+        val warn = if (diff.isEmpty()) "" else "\n\nWarning: this backup is from a different $diff account."
+        val accs = if (s.accountCount > 1) " for " + s.accountCount + " Simkl accounts" else ""
+        confirm(
+            "Restore the backup from " + s.exportedAt + "?\n" + s.plays + " plays remembered, " + s.unmatched +
+                " unmatched" + accs + ". This replaces the current sync memory of the matching accounts (logins are not touched; " +
+                "an account that is not on this phone yet is added and needs to be connected)." + warn,
+            "Restore"
+        ) {
+            Backup.apply(s)
+            settingsTab.reloadKeys()
+            toast("Backup restored.")
+            render()
+        }
+    }
+
+    // -------------------------------------------------------------- render
+
+    override fun render() {
+        val running = SyncEngine.running
+        val s = ViewState(
+            traktOn = Store.traktConnected,
+            simklOn = SimklAccounts.anyUsable(),
+            traktBroken = Store.traktUnreadable,
+            simklBroken = SimklAccounts.anyBroken(),
+            simklTotal = SimklAccounts.all().size,
+            simklConnected = SimklAccounts.connected().size,
+            running = running,
+            starting = !running && System.currentTimeMillis() < startingUntil,
+            kind = SyncEngine.runKind,
+            done = SyncEngine.progressDone,
+            total = SyncEngine.progressTotal,
+            lastLine = SyncEngine.lastLine()
+        )
+        if (running) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        syncTab.render(s)
+        if (tab == TAB_LOG) logTab.render()
+        if (tab == TAB_DASHBOARD) dashboardTab.render()
+        toolsTab.render(running, s.ready)
+        settingsTab.render(s.traktOn, s.traktBroken)
+    }
+}

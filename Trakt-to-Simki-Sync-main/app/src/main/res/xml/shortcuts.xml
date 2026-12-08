@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_sync"
+        android:shortcutId="sync_now"
+        android:shortcutLongLabel="@string/shortcut_sync_long"
+        android:shortcutShortLabel="@string/shortcut_sync">
+        <intent
+            android:action="com.orewa.traktsimklsync.SYNC_NOW"
+            android:targetClass="com.orewa.traktsimklsync.ui.MainActivity"
+            android:targetPackage="com.orewa.traktsimklsync" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_sync"
+        android:shortcutId="preview"
+        android:shortcutLongLabel="@string/shortcut_preview_long"
+        android:shortcutShortLabel="@string/shortcut_preview">
+        <intent
+            android:action="com.orewa.traktsimklsync.PREVIEW"
+            android:targetClass="com.orewa.traktsimklsync.ui.MainActivity"
+            android:targetPackage="com.orewa.traktsimklsync" />
+    </shortcut>
+</shortcuts>

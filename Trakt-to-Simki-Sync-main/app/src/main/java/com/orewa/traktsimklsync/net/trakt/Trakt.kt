@@ -1,0 +1,197 @@
+package com.orewa.traktsimklsync.net.trakt
+
+import com.orewa.traktsimklsync.core.model.Play
+import com.orewa.traktsimklsync.core.model.WatchedTitle
+import com.orewa.traktsimklsync.core.util.jstr
+import com.orewa.traktsimklsync.core.util.nowSec
+import com.orewa.traktsimklsync.data.store.Store
+import com.orewa.traktsimklsync.net.http.Cancel
+import com.orewa.traktsimklsync.net.http.Net
+import com.orewa.traktsimklsync.net.http.Resp
+import com.orewa.traktsimklsync.net.http.StreamResult
+import com.orewa.traktsimklsync.net.http.SyncError
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** What a history read returned: the usable plays, how many entries Trakt sent, and how many were unusable. */
+class HistoryRead(val plays: List<Play>, val raw: Int, val skipped: Int)
+
+/** Read-only Trakt access. See Guard: only a few GET reads are allowed on the data API. */
+object Trakt {
+    const val API = "https://api.trakt.tv"
+
+    /** Every OAuth route (sign-in, refresh) lives on the auth host. */
+    const val AUTH = "https://auth.trakt.tv"
+
+    fun headers(token: String? = null): Map<String, String> {
+        val h = HashMap<String, String>()
+        h["trakt-api-version"] = "2"
+        h["trakt-api-key"] = Store.traktClientId
+        if (token != null) {
+            h["Authorization"] = "Bearer $token"
+        }
+        return h
+    }
+
+    /** Trakt deprecated the client secret (new apps have none). Send it only if an older app still has one. */
+    fun withOptionalSecret(body: JSONObject): JSONObject {
+        val secret = Store.traktClientSecret
+        if (secret.isNotEmpty()) {
+            body.put("client_secret", secret)
+        }
+        return body
+    }
+
+    fun saveTokens(o: JSONObject) {
+        val created = o.optLong("created_at", nowSec())
+        // Refresh tokens are single-use: always keep the newest one. Saved in one write.
+        val refresh = if (o.isNull("refresh_token")) "" else o.getString("refresh_token")
+        Store.setTraktTokens(o.getString("access_token"), refresh, created + o.optLong("expires_in", 86400L))
+    }
+
+    fun ensureToken(force: Boolean = false): String = synchronized(Store.tokenLock) {
+        val access = Store.traktAccess
+        if (access.isEmpty()) {
+            if (Store.traktConnected) {
+                throw SyncError("The saved Trakt login can't be read on this phone any more. Tap 'Connect Trakt' again.")
+            }
+            throw SyncError("Trakt is not connected. Tap 'Connect Trakt'.")
+        }
+        val exp = Store.traktExpires
+        if (!force && (exp == 0L || exp - nowSec() > 3600L)) return@synchronized access
+        val refresh = Store.traktRefresh
+        if (refresh.isEmpty()) throw SyncError("Trakt login expired. Tap 'Connect Trakt' again.")
+        val body = JSONObject()
+        body.put("refresh_token", refresh)
+        body.put("client_id", Store.traktClientId)
+        body.put("grant_type", "refresh_token")
+        if (Store.traktRedirect.isNotEmpty()) {
+            body.put("redirect_uri", Store.traktRedirect)
+        }
+        val r = Net.call("POST", "$AUTH/oauth/token", headers(), json = withOptionalSecret(body))
+        val o = r.obj()
+        if (r.status != 200 || o == null || !o.has("access_token")) {
+            throw SyncError(
+                "Trakt login could not be renewed (${r.status}). Tap 'Connect Trakt' again. " +
+                    "If this keeps happening, enter your Trakt app's redirect URI under API keys."
+            )
+        }
+        saveTokens(o)
+        Store.traktAccess
+    }
+
+    private fun get(path: String): Resp {
+        for (attempt in 0..1) {
+            val token = ensureToken(attempt == 1)
+            val r = Net.call("GET", API + path, headers(token))
+            if (r.status == 401 && attempt == 0) continue
+            if (r.status == 429) {
+                val wait = r.header("retry-after") ?: "a few"
+                throw SyncError("Trakt is rate limiting this app (about 1000 reads per 5 minutes). Try again in $wait seconds.")
+            }
+            if (r.status != 200) throw SyncError("Trakt $path returned ${r.status}: ${r.body.take(200)}")
+            return r
+        }
+        throw SyncError("Trakt rejected the login. Tap 'Connect Trakt' again.")
+    }
+
+    /** One streamed GET with login renewal and rate-limit handling. Returns the answer with its pagination header. */
+    private fun <T> getStreamPage(path: String, parse: (java.io.InputStream) -> T): StreamResult<T> {
+        for (attempt in 0..1) {
+            val token = ensureToken(attempt == 1)
+            val r = Net.getStream(API + path, headers(token), parse)
+            if (r.status == 401 && attempt == 0) continue
+            if (r.status == 429) {
+                val wait = r.retryAfter ?: "a few"
+                throw SyncError("Trakt is rate limiting this app (about 1000 reads per 5 minutes). Try again in $wait seconds.")
+            }
+            if (r.status != 200 || r.value == null) throw SyncError("Trakt $path returned ${r.status}")
+            return r
+        }
+        throw SyncError("Trakt rejected the login. Tap 'Connect Trakt' again.")
+    }
+
+    /**
+     * Reads every page of one of Trakt's "watched" lists. Since July 2026 these answers are paginated (a request
+     * without page/limit returns only the first 100 items) and Trakt caps the page size, so the loop follows the
+     * X-Pagination-Page-Count header and stops on an empty page. Titles are de-duplicated by key.
+     */
+    private fun pagedWatched(path: String, limit: Int, extra: String, isMovie: Boolean): List<WatchedTitle> {
+        val out = LinkedHashMap<String, WatchedTitle>()
+        var page = 1
+        while (page <= 2000) {
+            Cancel.check()
+            val r = getStreamPage("$path?page=$page&limit=$limit$extra") { WatchedParser.parse(it, isMovie) }
+            val items = r.value ?: emptyList()
+            for (w in items) {
+                var k = w.key
+                if (k.endsWith(":")) k = k + "#" + out.size // no id at all: keep it, never merge it with another
+                out[k] = w
+            }
+            val pages = r.pageCount ?: 1
+            if (items.isEmpty() || page >= pages) break
+            page++
+            Cancel.sleep(200L)
+        }
+        return ArrayList(out.values)
+    }
+
+    /** Account name, used to notice when you connect a different Trakt account. "" if Trakt doesn't say. */
+    fun accountName(): String {
+        val o = get("/users/settings").obj() ?: return ""
+        val u = o.optJSONObject("user") ?: return ""
+        return jstr(u, "username") ?: jstr(u.optJSONObject("ids"), "slug") ?: ""
+    }
+
+    /**
+     * One small read that says whether the watch history changed (Trakt's recommended way to avoid
+     * re-downloading it). Returns "" if Trakt's answer has no watched markers, which turns the check off.
+     */
+    fun historyStamp(): String {
+        val o = get("/sync/last_activities").obj() ?: return ""
+        val m = jstr(o.optJSONObject("movies"), "watched_at") ?: ""
+        val e = jstr(o.optJSONObject("episodes"), "watched_at") ?: ""
+        if (m.isEmpty() && e.isEmpty()) return ""
+        return "$m|$e"
+    }
+
+    /** Everything you have watched, one entry per movie (Verify). Read-only, streamed. */
+    fun watchedMovies(): List<WatchedTitle> = pagedWatched("/users/me/watched/movies", 250, "", true)
+
+    /** Everything you have watched, one entry per show with its episode count (Verify). Read-only, streamed. */
+    fun watchedShows(): List<WatchedTitle> = pagedWatched("/users/me/watched/shows", 100, "&extended=progress", false)
+
+    /**
+     * Every play in the account (or since [startAt]), all pages. Each page is reduced to lean [Play] objects
+     * right away. Duplicates (a play can shift between pages if the history changes mid-read) are dropped.
+     */
+    fun history(startAt: String?, log: (String) -> Unit): HistoryRead {
+        val out = ArrayList<Play>()
+        val seen = HashSet<Long>()
+        var raw = 0
+        var skipped = 0
+        var page = 1
+        while (true) {
+            Cancel.check()
+            val since = if (startAt != null) "&start_at=" + Net.enc(startAt) else ""
+            val r = get("/sync/history?page=$page&limit=1000$since")
+            val arr = r.arr() ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                raw++
+                val p = Play.fromJson(o)
+                if (p == null) {
+                    skipped++
+                } else if (seen.add(p.id)) {
+                    out.add(p)
+                }
+            }
+            val pages = r.header("x-pagination-page-count")?.toIntOrNull() ?: 1
+            log("Trakt history page $page/$pages (${out.size} plays so far)")
+            if (page >= pages) break
+            page++
+            Cancel.sleep(250L)
+        }
+        return HistoryRead(out, raw, skipped)
+    }
+}
