@@ -8,7 +8,9 @@ import android.os.Build
 import android.os.PowerManager
 import com.orewa.traktsimklsync.background.job.AutoSync
 import com.orewa.traktsimklsync.core.util.nowSec
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.Store
+import com.orewa.traktsimklsync.net.auth.Auth
 import com.orewa.traktsimklsync.net.http.SyncError
 import com.orewa.traktsimklsync.net.simkl.Simkl
 import com.orewa.traktsimklsync.net.trakt.Trakt
@@ -56,13 +58,18 @@ object Doctor {
             out.add(Check("Internet", Check.BAD, "No connection. Syncing needs the internet."))
         }
 
-        // 2. API keys
+        // 2. API keys (the Trakt key, and one Simkl key per account)
+        val accounts = SimklAccounts.all()
         val missing = ArrayList<String>()
         if (Store.traktClientId.isEmpty()) missing.add("Trakt Client ID")
-        if (Store.simklClientId.isEmpty()) missing.add("Simkl Client ID")
-        if (missing.isEmpty()) {
-            out.add(Check("API keys", Check.OK, "Both Client IDs are saved."))
-        } else {
+        for (acc in accounts) if (acc.clientId.isEmpty()) missing.add("Simkl Client ID of '${acc.label}'")
+        if (accounts.isEmpty()) {
+            out.add(Check("Simkl accounts", Check.BAD, "No Simkl account added yet.", "Open keys", a.openKeys))
+        }
+        if (missing.isEmpty() && accounts.isNotEmpty()) {
+            val n = accounts.size
+            out.add(Check("API keys", Check.OK, if (n == 1) "Both Client IDs are saved." else "The Trakt Client ID and the $n Simkl Client IDs are saved."))
+        } else if (missing.isNotEmpty()) {
             out.add(Check("API keys", Check.BAD, "Missing: " + missing.joinToString(", ") + ".", "Open keys", a.openKeys))
         }
 
@@ -82,26 +89,35 @@ object Doctor {
             }
         }
 
-        // 4. Simkl login (one request; also shows the plan)
-        if (Store.simklUnreadable) {
-            out.add(Check("Simkl login", Check.BAD, "The saved login can't be read on this phone any more.", "Reconnect Simkl") { a.reconnect("simkl") })
-        } else if (!Store.simklConnected) {
-            out.add(Check("Simkl login", Check.BAD, "Not connected.", "Connect Simkl") { a.reconnect("simkl") })
-        } else if (!online || Store.simklClientId.isEmpty()) {
-            out.add(Check("Simkl login", Check.INFO, "Connected (not tested: no internet or no Client ID)."))
-        } else {
-            try {
-                val info = Simkl.accountInfo()
-                if (info == null) {
-                    out.add(Check("Simkl login", Check.WARN, "Simkl answered, but not as expected. Try again later."))
-                } else {
-                    Store.simklPlan = info.second
-                    val plan = if (info.second.isEmpty()) "unknown" else info.second
-                    out.add(Check("Simkl login", Check.OK, "Works. Plan: $plan (${Simkl.dailyQuota(info.second)} requests a day)."))
+        // 4. Simkl logins (one request per account; also shows each plan)
+        for (acc in accounts) {
+            val title = if (accounts.size == 1) "Simkl login" else "Simkl login: ${acc.label}"
+            val key = Auth.simklKey(acc.id)
+            if (acc.unreadable) {
+                out.add(Check(title, Check.BAD, "The saved login can't be read on this phone any more.", "Reconnect") { a.reconnect(key) })
+            } else if (!acc.connected) {
+                out.add(Check(title, Check.BAD, "Not connected.", "Connect") { a.reconnect(key) })
+            } else if (!online || acc.clientId.isEmpty()) {
+                out.add(Check(title, Check.INFO, "Connected (not tested: no internet or no Client ID)."))
+            } else {
+                try {
+                    val info = Simkl.accountInfo(acc)
+                    if (info == null) {
+                        out.add(Check(title, Check.WARN, "Simkl answered, but not as expected. Try again later."))
+                    } else {
+                        acc.plan = info.second
+                        val plan = if (info.second.isEmpty()) "unknown" else info.second
+                        out.add(Check(title, Check.OK, "Works. Plan: $plan (${Simkl.dailyQuota(info.second)} requests a day)."))
+                    }
+                } catch (e: SyncError) {
+                    out.add(Check(title, Check.BAD, e.message ?: "Simkl did not answer.", "Reconnect") { a.reconnect(key) })
                 }
-            } catch (e: SyncError) {
-                out.add(Check("Simkl login", Check.BAD, e.message ?: "Simkl did not answer.", "Reconnect Simkl") { a.reconnect("simkl") })
             }
+        }
+        // The same Simkl user added twice would receive every play twice.
+        val users = accounts.filter { it.simklUserId.isNotEmpty() }.groupBy { it.simklUserId }.filter { it.value.size > 1 }
+        for ((_, same) in users) {
+            out.add(Check("Duplicate Simkl account", Check.WARN, "'" + same.joinToString("' and '") { it.label } + "' are the same Simkl user. Remove one of them."))
         }
 
         // 5. notifications
@@ -157,7 +173,7 @@ object Doctor {
             }
             if (!scheduled) {
                 out.add(Check("Auto-sync", Check.BAD, "It is on, but no job is scheduled.", "Schedule it", a.rescheduleJob))
-            } else if (Store.traktCursor.isEmpty()) {
+            } else if (accounts.none { it.traktCursor.isNotEmpty() }) {
                 out.add(Check("Auto-sync", Check.WARN, "Scheduled, but it only starts after your first full sync."))
             } else {
                 val net2 = if (Store.autoWifiOnly) "on Wi-Fi only" else "on any network"
@@ -167,17 +183,26 @@ object Doctor {
             out.add(Check("Auto-sync", Check.INFO, "Off. Turn it on in Settings if you want daily syncs."))
         }
 
-        // 8. sync memory
-        val ageDays = if (Store.lastFullRead == 0L) -1L else (nowSec() - Store.lastFullRead) / 86400L
-        val fullText = if (ageDays < 0L) "no full read recorded yet" else "last full read $ageDays day(s) ago"
-        out.add(Check("Sync memory", Check.INFO, "${Store.syncedCount} plays remembered; $fullText."))
+        // 8. sync memory (per Simkl account)
+        for (acc in accounts) {
+            val ageDays = if (acc.lastFullRead == 0L) -1L else (nowSec() - acc.lastFullRead) / 86400L
+            val fullText = if (ageDays < 0L) "no full read recorded yet" else "last full read $ageDays day(s) ago"
+            val title = if (accounts.size == 1) "Sync memory" else "Sync memory: ${acc.label}"
+            out.add(Check(title, Check.INFO, "${acc.syncedCount} plays remembered; $fullText."))
+            if (acc.traktCursor.isEmpty() && acc.connected) {
+                out.add(Check("First sync: ${acc.label}", Check.INFO, "Not finished yet. Tap Sync now to copy your Trakt history to this account."))
+            }
+        }
 
         // 9. open issues the app already knows about
-        if (Store.gapCount > 0L) {
-            out.add(Check("Gaps", Check.WARN, "Verify found gaps in ${Store.gapCount} title(s). Use Tools > Fix gaps."))
-        }
-        if (Store.unmatchedTitleCount > 0L) {
-            out.add(Check("Unmatched titles", Check.INFO, "${Store.unmatchedTitleCount} title(s) Simkl could not match (see Tools)."))
+        for (acc in accounts) {
+            val who = if (accounts.size == 1) "" else " (${acc.label})"
+            if (acc.gapCount > 0L) {
+                out.add(Check("Gaps$who", Check.WARN, "Verify found gaps in ${acc.gapCount} title(s). Use Tools > Fix gaps."))
+            }
+            if (acc.unmatchedTitleCount > 0L) {
+                out.add(Check("Unmatched titles$who", Check.INFO, "${acc.unmatchedTitleCount} title(s) Simkl could not match (see Tools)."))
+            }
         }
 
         // 10. Discord

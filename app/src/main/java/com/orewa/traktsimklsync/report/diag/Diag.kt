@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.PowerManager
 import com.orewa.traktsimklsync.background.job.AutoSync
 import com.orewa.traktsimklsync.core.model.SyncResult
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.StateFiles
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.report.discord.Discord
@@ -440,19 +441,25 @@ object Diag {
         }
         sb.append("auto-sync job scheduled: ").append(jobScheduled).append("\n")
         sb.append("connected: trakt=").append(Store.traktConnected)
-            .append(" simkl=").append(Store.simklConnected)
-            .append(" simkl_plan=").append(Store.simklPlan).append("\n")
-        sb.append("state: remembered=").append(Store.syncedCount)
-            .append(" unmatched_plays=").append(Store.unmatchedCount)
-            .append(" unmatched_titles=").append(Store.unmatchedTitleCount)
-            .append(" numbering_overrides=").append(StateFiles.loadOverrides().size).append("\n")
-        sb.append("cache: cursor=").append(Store.traktCursor)
-            .append(" stamp=").append(Store.traktHistoryStamp)
-            .append(" last_full_read=").append(Store.lastFullRead)
-            .append(" last_sync=").append(Store.lastSync).append("\n")
+            .append(" simkl_accounts=").append(SimklAccounts.all().size)
+            .append(" simkl_connected=").append(SimklAccounts.connected().size).append("\n")
+        for (acc in SimklAccounts.all()) {
+            // Labels, ids and keys are not written here: only counts and markers.
+            sb.append("simkl[").append(acc.id).append("]: connected=").append(acc.connected)
+                .append(" plan=").append(acc.plan)
+                .append(" remembered=").append(acc.syncedCount)
+                .append(" unmatched_plays=").append(acc.unmatchedCount)
+                .append(" unmatched_titles=").append(acc.unmatchedTitleCount)
+                .append(" numbering_overrides=").append(acc.files.loadOverrides().size)
+                .append(" cursor=").append(acc.traktCursor)
+                .append(" stamp=").append(acc.traktHistoryStamp)
+                .append(" last_full_read=").append(acc.lastFullRead)
+                .append(" last_sync=").append(acc.lastSync).append("\n")
+        }
+        sb.append("last run: ").append(Store.lastSync).append("\n")
         val d = dir
         if (d != null) {
-            for (name in listOf("diagnostics.log", "diagnostics.1.log", "perf.csv", "synced_ids.txt")) {
+            for (name in listOf("diagnostics.log", "diagnostics.1.log", "perf.csv")) {
                 val f = File(d, name)
                 if (f.exists()) sb.append("file ").append(name).append(": ").append(f.length() / 1024L).append(" KB\n")
             }
@@ -479,9 +486,16 @@ object Diag {
         addEntry(zos, "report.txt", reportText().toByteArray(Charsets.UTF_8))
         val d = dir
         if (d != null) {
-            for (name in listOf("diagnostics.log", "diagnostics.1.log", "perf.csv", "unmatched_titles.txt", "last_verify.txt")) {
+            for (name in listOf("diagnostics.log", "diagnostics.1.log", "perf.csv")) {
                 val f = File(d, name)
                 if (f.exists()) addEntry(zos, name, f.readBytes())
+            }
+        }
+        // The unmatched titles and the Verify result of every Simkl account (named by account id, not by label).
+        for (acc in SimklAccounts.all()) {
+            for (name in listOf("unmatched_titles.txt", "last_verify.txt")) {
+                val f = File(acc.files.dir, name)
+                if (f.exists()) addEntry(zos, acc.id + "-" + name, f.readBytes())
             }
         }
         val last = StateFiles.loadLastLog()

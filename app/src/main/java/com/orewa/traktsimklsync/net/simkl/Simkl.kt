@@ -2,6 +2,7 @@ package com.orewa.traktsimklsync.net.simkl
 
 import com.orewa.traktsimklsync.core.util.jstr
 import com.orewa.traktsimklsync.core.util.nowSec
+import com.orewa.traktsimklsync.data.accounts.SimklAccount
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.net.http.Cancel
 import com.orewa.traktsimklsync.net.http.Net
@@ -11,7 +12,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Simkl AUTH V2: device-code login, access token, refresh token. */
+/**
+ * Simkl AUTH V2: device-code login, access token, refresh token. Every call names the [SimklAccount] it is for:
+ * each account uses its own Client ID and login.
+ */
 object Simkl {
     const val BASE = "https://api.simkl.com"
 
@@ -23,43 +27,44 @@ object Simkl {
     /** Write requests sent in the current sync. */
     val posts = AtomicInteger(0)
 
-    fun saveTokens(o: JSONObject) {
+    fun saveTokens(acc: SimklAccount, o: JSONObject) {
         val refresh = if (o.isNull("refresh_token")) "" else o.getString("refresh_token")
         // No expires_in in the answer = Simkl did not say: remember "unknown" (0) and use the login until Simkl answers 401.
         val expires = if (o.has("expires_in") && !o.isNull("expires_in")) nowSec() + o.optLong("expires_in", 604800L) else 0L
-        Store.setSimklTokens(o.getString("access_token"), refresh, expires)
+        acc.setTokens(o.getString("access_token"), refresh, expires)
     }
 
-    fun ensureToken(force: Boolean = false): String = synchronized(Store.tokenLock) {
-        val access = Store.simklAccess
+    fun ensureToken(acc: SimklAccount, force: Boolean = false): String = synchronized(Store.tokenLock) {
+        val name = acc.label
+        val access = acc.access
         if (access.isEmpty()) {
-            if (Store.simklConnected) {
-                throw SyncError("The saved Simkl login can't be read on this phone any more. Tap 'Connect Simkl' again.")
+            if (acc.connected) {
+                throw SyncError("The saved login of '$name' can't be read on this phone any more. Open Settings and tap Reconnect on it.")
             }
-            throw SyncError("Simkl is not connected. Tap 'Connect Simkl'.")
+            throw SyncError("'$name' is not connected. Open Settings and tap Connect on it.")
         }
-        val exp = Store.simklExpires
+        val exp = acc.expires
         if (!force && (exp == 0L || exp - nowSec() > 86400L)) return@synchronized access
-        val refresh = Store.simklRefresh
+        val refresh = acc.refresh
         if (refresh.isEmpty()) {
             // Nothing to renew with: keep using the login while it is still valid; a 401 will say when it is not.
             if (!force && exp > nowSec()) return@synchronized access
-            throw SyncError("Simkl login expired. Tap 'Connect Simkl' again.")
+            throw SyncError("The Simkl login of '$name' expired. Open Settings and tap Reconnect on it.")
         }
         val r = Net.call(
             "POST", "$BASE/oauth2/token",
             formBody = Net.form(
                 "grant_type" to "refresh_token",
-                "client_id" to Store.simklClientId,
+                "client_id" to acc.clientId,
                 "refresh_token" to refresh
             )
         )
         val o = r.obj()
         if (r.status != 200 || o == null || !o.has("access_token")) {
-            throw SyncError("Simkl token refresh failed (${r.status}). Tap 'Connect Simkl' again.")
+            throw SyncError("The Simkl login of '$name' could not be renewed (${r.status}). Open Settings and tap Reconnect on it.")
         }
-        saveTokens(o)
-        Store.simklAccess
+        saveTokens(acc, o)
+        acc.access
     }
 
     /** Daily request allowance per user, by Simkl plan (AUTH V2). */
@@ -80,9 +85,9 @@ object Simkl {
     }
 
     /** (account id, plan) of the connected Simkl account, or null if Simkl doesn't say. */
-    fun accountInfo(): Pair<String, String>? {
-        val token = ensureToken()
-        val url = BASE + "/users/settings?client_id=" + Net.enc(Store.simklClientId) +
+    fun accountInfo(acc: SimklAccount): Pair<String, String>? {
+        val token = ensureToken(acc)
+        val url = BASE + "/users/settings?client_id=" + Net.enc(acc.clientId) +
             "&app-name=" + Net.APP_NAME + "&app-version=" + Net.APP_VERSION
         pace()
         posts.incrementAndGet()
@@ -95,36 +100,36 @@ object Simkl {
     }
 
     /** One Simkl POST with the required parameters, 1-per-second pacing, token renewal and limit handling. */
-    private fun postApi(path: String, extraQuery: String, body: Any): Resp {
+    private fun postApi(acc: SimklAccount, path: String, extraQuery: String, body: Any): Resp {
         for (attempt in 0..1) {
-            val token = ensureToken(attempt == 1)
-            val url = BASE + path + "?client_id=" + Net.enc(Store.simklClientId) +
+            val token = ensureToken(acc, attempt == 1)
+            val url = BASE + path + "?client_id=" + Net.enc(acc.clientId) +
                 "&app-name=" + Net.APP_NAME + "&app-version=" + Net.APP_VERSION + extraQuery
             Cancel.check()
             pace()
             posts.incrementAndGet()
             val r = Net.call("POST", url, mapOf("Authorization" to "Bearer $token"), json = body)
             val left = r.header("x-ratelimit-remaining")?.toIntOrNull()
-            if (left != null) Store.simklLeft = left
+            if (left != null) acc.requestsLeft = left
             if (r.status == 401 && attempt == 0) continue
             if (r.status == 429 && r.body.contains("limit_exceeded")) {
                 val secs = r.header("retry-after")?.toLongOrNull()
                 val when0 = if (secs != null) " Try again in about ${(secs + 1799L) / 3600L} hour(s)." else ""
                 throw SyncError(
-                    "Simkl's daily request limit is used up (free accounts get 500 requests a day; it resets at " +
+                    "Simkl's daily request limit is used up for '${acc.label}' (free accounts get 500 requests a day; it resets at " +
                         "midnight US Eastern). Your progress is saved.$when0"
                 )
             }
             if (r.status == 412) {
-                throw SyncError("Simkl refused the request (412): the Client ID is wrong, or writes are temporarily throttled. Wait a few minutes and try again.")
+                throw SyncError("Simkl refused the request (412) for '${acc.label}': its Client ID is wrong, or writes are temporarily throttled. Wait a few minutes and try again.")
             }
             return r
         }
-        throw SyncError("Simkl rejected the login. Tap 'Connect Simkl' again.")
+        throw SyncError("Simkl rejected the login of '${acc.label}'. Open Settings and tap Reconnect on it.")
     }
 
-    fun postHistory(body: JSONObject): Resp = postApi("/sync/history", "", body)
+    fun postHistory(acc: SimklAccount, body: JSONObject): Resp = postApi(acc, "/sync/history", "", body)
 
     /** Looks up watched status for up to 100 titles (Verify). Totals only, no per-episode detail. */
-    fun lookupWatched(items: JSONArray): Resp = postApi("/sync/watched", "&extended=counters", items)
+    fun lookupWatched(acc: SimklAccount, items: JSONArray): Resp = postApi(acc, "/sync/watched", "&extended=counters", items)
 }

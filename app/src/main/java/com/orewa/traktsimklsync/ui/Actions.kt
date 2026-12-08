@@ -39,8 +39,12 @@ interface Actions {
     fun shareDiagSummary()
 
     // settings
+    /** [svc] is "trakt" or a Simkl account's key (see Auth.simklKey). */
     fun onConnect(svc: String)
     fun onDisconnect(svc: String)
+    fun onAddSimklAccount()
+    fun onRenameSimklAccount(accountId: String)
+    fun onRemoveSimklAccount(accountId: String)
     fun onOpenLink(svc: String, url: String)
     fun onCopyCode(code: String)
     fun saveKeysFromForm()
@@ -53,9 +57,14 @@ interface Actions {
 /** What the screen shows right now (computed once per redraw). */
 class ViewState(
     val traktOn: Boolean,
+    /** At least one Simkl account has a login that can be used. */
     val simklOn: Boolean,
     val traktBroken: Boolean,
+    /** At least one Simkl account has a saved login that can't be read any more. */
     val simklBroken: Boolean,
+    /** How many Simkl accounts there are, and how many of them are connected. */
+    val simklTotal: Int,
+    val simklConnected: Int,
     val running: Boolean,
     val starting: Boolean,
     val kind: String,
@@ -63,5 +72,6 @@ class ViewState(
     val total: Int,
     val lastLine: String
 ) {
-    val ready: Boolean get() = traktOn && simklOn && !traktBroken && !simklBroken
+    /** Sync can start: Trakt works and at least one Simkl account works (a broken one is reported when it runs). */
+    val ready: Boolean get() = traktOn && simklOn && !traktBroken
 }

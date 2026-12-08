@@ -3,7 +3,7 @@ package com.orewa.traktsimklsync.ui.tabs
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import com.orewa.traktsimklsync.data.store.Store
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.report.doctor.Check
 import com.orewa.traktsimklsync.ui.Actions
 import com.orewa.traktsimklsync.ui.kit.Kind
@@ -45,7 +45,7 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
         body.addView(kit.sectionLabel("Check"))
         val verify = kit.card()
         verify.addView(kit.cardTitle("Verify"))
-        verify.addView(kit.cardText("Compares what Trakt says you watched with what Simkl has, and lists the gaps. About a few dozen Simkl requests. Changes nothing."))
+        verify.addView(kit.cardText("Compares what Trakt says you watched with what Simkl has, and lists the gaps. About a few dozen Simkl requests for each account. Changes nothing."))
         verifyBtn = kit.btn("Run verify", Kind.PRIMARY) { act.onVerify() }
         lastVerifyBtn = kit.btn("Last result", Kind.TONAL) { act.showVerify() }
         verify.addView(kit.rowOf(verifyBtn, lastVerifyBtn))
@@ -67,7 +67,7 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
         body.addView(kit.sectionLabel("Memory"))
         val memory = kit.card()
         memory.addView(kit.cardTitle("Sync memory"))
-        memory.addView(kit.cardText("The app remembers what it sent and how far it read, so later syncs only read what is new."))
+        memory.addView(kit.cardText("The app remembers what it sent to each Simkl account and how far it read, so later syncs only read what is new. These buttons apply to every Simkl account."))
         recheckBtn = kit.btn("Re-read full history", Kind.TONAL) { act.onRecheck() }
         resetBtn = kit.btn("Forget all", Kind.DANGER) { act.onReset() }
         memory.addView(kit.rowOf(recheckBtn, resetBtn))
@@ -99,12 +99,13 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
 
     fun render(running: Boolean, ready: Boolean) {
         kit.enable(doctorBtn, !running)
-        fixGapsBtn.text = if (Store.gapCount > 0L) "Fix gaps (" + Store.gapCount + ")" else "Fix gaps"
-        kit.enable(fixGapsBtn, !running && ready && Store.gapCount > 0L)
+        val gaps = SimklAccounts.gapTotal()
+        fixGapsBtn.text = if (gaps > 0L) "Fix gaps (" + gaps + ")" else "Fix gaps"
+        kit.enable(fixGapsBtn, !running && ready && gaps > 0L)
         kit.enable(verifyBtn, !running && ready)
-        kit.enable(lastVerifyBtn, Store.hasVerify)
-        kit.enable(unmatchedBtn, Store.unmatchedTitleCount > 0L)
-        kit.enable(retryBtn, !running && Store.unmatchedCount > 0L)
+        kit.enable(lastVerifyBtn, SimklAccounts.anyVerify())
+        kit.enable(unmatchedBtn, SimklAccounts.unmatchedTitlesTotal() > 0L)
+        kit.enable(retryBtn, !running && SimklAccounts.unmatchedPlaysTotal() > 0L)
         kit.enable(recheckBtn, !running)
         kit.enable(resetBtn, !running)
         kit.enable(backupBtn, !running)

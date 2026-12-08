@@ -145,10 +145,10 @@ object SyncEngine {
     fun start(dryRun: Boolean, source: String = "Manual", onDone: ((SyncResult) -> Unit)? = null): Boolean =
         launch(if (dryRun) "preview" else "sync", source, onDone)
 
-    /** Compares Trakt and Simkl. Changes nothing. */
+    /** Compares Trakt with every Simkl account. Changes nothing. */
     fun startVerify(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("verify", "Verify", onDone)
 
-    /** Re-sends the titles Verify found gaps in (reads the full Trakt history once). */
+    /** Re-sends the titles Verify found gaps in, for each account that has some (reads the full Trakt history once). */
     fun startRepair(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("repair", "Repair", onDone)
 
     private fun launch(kind: String, source: String, onDone: ((SyncResult) -> Unit)?): Boolean {
@@ -170,9 +170,9 @@ object SyncEngine {
                 try {
                     result = when (kind) {
                         "verify" -> VerifyRun.run()
-                        "preview" -> SyncRun.run(true, null)
-                        "repair" -> SyncRun.run(false, StateFiles.loadGapKeys())
-                        else -> SyncRun.run(false, null)
+                        "preview" -> SyncRun.run(true, false)
+                        "repair" -> SyncRun.run(false, true)
+                        else -> SyncRun.run(false, false, auto = source == "Auto-sync")
                     }
                 } catch (e: StopRequested) {
                     log("Stopped. Progress is saved; tap Sync to continue where it left off.")

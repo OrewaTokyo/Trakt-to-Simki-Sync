@@ -1,11 +1,14 @@
 package com.orewa.traktsimklsync.core.engine
 
+import com.orewa.traktsimklsync.core.model.AccountResult
 import com.orewa.traktsimklsync.core.model.SyncResult
 import com.orewa.traktsimklsync.core.model.WatchedTitle
-import com.orewa.traktsimklsync.data.store.StateFiles
+import com.orewa.traktsimklsync.data.accounts.SimklAccount
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.net.http.Cancel
 import com.orewa.traktsimklsync.net.http.Guard
+import com.orewa.traktsimklsync.net.http.StopRequested
 import com.orewa.traktsimklsync.net.http.SyncError
 import com.orewa.traktsimklsync.net.simkl.Simkl
 import com.orewa.traktsimklsync.net.trakt.Trakt
@@ -13,7 +16,7 @@ import com.orewa.traktsimklsync.report.diag.Diag
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Compares what Trakt says you watched with what Simkl has. Changes nothing. */
+/** Compares what Trakt says you watched with what each Simkl account has. Changes nothing. */
 internal object VerifyRun {
     private class VerifyItem(val label: String, val isMovie: Boolean, val traktEps: Int, val json: JSONObject, val key: String)
 
@@ -44,9 +47,41 @@ internal object VerifyRun {
     private fun toItem(w: WatchedTitle): VerifyItem =
         VerifyItem(w.label, w.isMovie, w.episodes, verifyItem(w.ids, w.title, w.year, w.isMovie), w.key)
 
+    /** What checking one account found. */
+    private class AccVerify(
+        val text: String,
+        val missingEps: Int,
+        val missingMovies: Int,
+        val stopped: Boolean,
+        val lastLeft: Int?
+    )
+
     fun run(): SyncResult {
-        if (Store.traktClientId.isEmpty() || Store.simklClientId.isEmpty()) {
-            throw SyncError("Fill in and save the Trakt and Simkl Client IDs first (Settings, at the bottom).")
+        if (Store.traktClientId.isEmpty()) {
+            throw SyncError("Fill in and save the Trakt Client ID first (Settings, API keys).")
+        }
+        val accounts = SimklAccounts.all()
+        if (accounts.isEmpty()) {
+            throw SyncError("Add at least one Simkl account first (Settings > Simkl accounts).")
+        }
+        val usable = ArrayList<SimklAccount>()
+        val results = ArrayList<AccountResult>()
+        for (a in accounts) {
+            if (a.clientId.isEmpty()) {
+                log("${a.label}: no Client ID saved, skipped.")
+            } else if (!a.connected) {
+                log("${a.label}: not connected, skipped.")
+            } else if (a.unreadable) {
+                val m = "The saved login of '${a.label}' can't be read on this phone any more. Open Settings and tap Reconnect on it."
+                log("ERROR: $m")
+                results.add(AccountResult(a.label, false, m))
+            } else {
+                usable.add(a)
+            }
+        }
+        if (usable.isEmpty()) {
+            if (results.isNotEmpty()) throw SyncError(results[0].message)
+            throw SyncError("No Simkl account is ready. Connect one in Settings > Simkl accounts.")
         }
         Guard.traktReads.set(0)
         Simkl.posts.set(0)
@@ -74,10 +109,73 @@ internal object VerifyRun {
             showCount++
         }
 
-        val tried = StateFiles.loadGapTried()
-        val total = (all.size + 99) / 100
-        SyncEngine.progressTotal = total
-        log("Checking ${all.size} titles on Simkl in $total request(s)...")
+        val perAccount = (all.size + 99) / 100
+        SyncEngine.progressTotal = perAccount * usable.size
+        val multi = usable.size > 1
+        val sections = ArrayList<String>()
+        var missingEps = 0
+        var missingMovies = 0
+        var anyStopped = false
+        var minLeft: Int? = null
+        var base = 0
+        for (acc in usable) {
+            SyncEngine.checkStop()
+            try {
+                val v = verifyAccount(acc, all, movieCount, showCount, base, perAccount, multi)
+                missingEps += v.missingEps
+                missingMovies += v.missingMovies
+                if (v.stopped) anyStopped = true
+                val left = v.lastLeft
+                if (left != null && (minLeft == null || left < minLeft)) minLeft = left
+                sections.add(if (multi) "== ${acc.label} ==\n" + v.text else v.text)
+                results.add(
+                    AccountResult(
+                        acc.label, !v.stopped,
+                        "${v.missingEps} episodes and ${v.missingMovies} movies missing on Simkl",
+                        v.missingMovies, v.missingEps, simklLeft = left
+                    )
+                )
+            } catch (e: StopRequested) {
+                throw e
+            } catch (e: SyncError) {
+                val m = e.message ?: "Unknown error"
+                log(if (multi) "[${acc.label}] ERROR: $m" else "ERROR: $m")
+                results.add(AccountResult(acc.label, false, m))
+                sections.add("== ${acc.label} ==\nFailed: $m")
+            }
+            base += perAccount
+            SyncEngine.progressDone = base
+        }
+        log(
+            "Requests this run: Trakt ${Guard.traktReads.get()} read(s), Simkl ${Simkl.posts.get()} write(s). " +
+                "0 changes made to your Trakt account."
+        )
+        val text = sections.joinToString("\n\n")
+        val failed = results.any { !it.ok }
+        val message = if (results.size == 1) {
+            if (results[0].ok) "Verify: $missingEps episodes and $missingMovies movies missing on Simkl" else results[0].message
+        } else {
+            "Verify: " + results.joinToString("; ") { it.label + ": " + (if (it.ok) it.message else "failed - " + it.message) }
+        }
+        return SyncResult(
+            !failed && !anyStopped, message, missingMovies, missingEps,
+            simklLeft = minLeft, detail = text, accounts = results
+        )
+    }
+
+    /** Checks all titles on ONE account and saves that account's Verify result and gap list. */
+    private fun verifyAccount(
+        acc: SimklAccount,
+        all: List<VerifyItem>,
+        movieCount: Int,
+        showCount: Int,
+        progressBase: Int,
+        total: Int,
+        multi: Boolean
+    ): AccVerify {
+        fun alog(m: String) = log(if (multi) "[${acc.label}] $m" else m)
+        val tried = acc.files.loadGapTried()
+        alog("Checking ${all.size} titles on Simkl in $total request(s)...")
         var moviesOnSimkl = 0
         var showsOk = 0
         var showsPartial = 0
@@ -101,13 +199,13 @@ internal object VerifyRun {
             val arr = JSONArray()
             for (v in chunk) arr.put(v.json)
             val sendStart = System.currentTimeMillis()
-            val r = Simkl.lookupWatched(arr)
+            val r = Simkl.lookupWatched(acc, arr)
             Diag.sendMs = Diag.sendMs + (System.currentTimeMillis() - sendStart)
             val res = r.arr()
             if (r.status != 200 || res == null || res.length() != chunk.size) {
-                log("Batch $n/$total: unexpected answer from Simkl (${r.status}); ${chunk.size} titles not checked.")
+                alog("Batch $n/$total: unexpected answer from Simkl (${r.status}); ${chunk.size} titles not checked.")
                 unchecked += chunk.size
-                SyncEngine.progressDone = n
+                SyncEngine.progressDone = progressBase + n
                 continue
             }
             for (k in chunk.indices) {
@@ -143,12 +241,12 @@ internal object VerifyRun {
                     }
                 }
             }
-            SyncEngine.progressDone = n
+            SyncEngine.progressDone = progressBase + n
             val left = r.header("x-ratelimit-remaining")?.toIntOrNull()
             if (left != null) lastLeft = left
-            log("Batch $n/$total checked" + (if (left != null) " ($left Simkl requests left today)" else ""))
+            alog("Batch $n/$total checked" + (if (left != null) " ($left Simkl requests left today)" else ""))
             if (left != null && left <= 2 && i < all.size) {
-                log("Stopping early: Simkl's daily request limit is almost used up.")
+                alog("Stopping early: Simkl's daily request limit is almost used up.")
                 stopped = true
                 break
             }
@@ -185,17 +283,9 @@ internal object VerifyRun {
             sb.append("\n\nTools > Fix gaps re-sends these ").append(gapKeys.size).append(" titles.")
         }
         val text = sb.toString().trim()
-        StateFiles.saveVerify(text)
-        StateFiles.saveGapKeys(gapKeys)
-        for (line in text.split("\n")) log(line)
-        log(
-            "Requests this run: Trakt ${Guard.traktReads.get()} read(s), Simkl ${Simkl.posts.get()} write(s). " +
-                "0 changes made to your Trakt account."
-        )
-        val message = "Verify: $missingEps episodes and ${missingMovies.size} movies missing on Simkl"
-        return SyncResult(
-            !stopped, message, missingMovies.size, missingEps,
-            simklLeft = lastLeft, detail = text
-        )
+        acc.files.saveVerify(text)
+        acc.files.saveGapKeys(gapKeys)
+        for (line in text.split("\n")) alog(line)
+        return AccVerify(text, missingEps, missingMovies.size, stopped, lastLeft)
     }
 }

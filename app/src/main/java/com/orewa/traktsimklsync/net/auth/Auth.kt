@@ -1,5 +1,7 @@
 package com.orewa.traktsimklsync.net.auth
 
+import com.orewa.traktsimklsync.data.accounts.SimklAccount
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.net.http.Net
 import com.orewa.traktsimklsync.net.simkl.Simkl
@@ -17,10 +19,23 @@ class AuthState(
     val url: String? = null
 )
 
-/** Device-code logins for Trakt and Simkl. Runs on a background thread; the screen watches [states]. */
+/**
+ * Device-code logins for Trakt and for each Simkl account. Runs on a background thread; the screen watches the
+ * states. A login is named by a key: "trakt", or "simkl:<account id>" (see [simklKey]), so several Simkl
+ * accounts can be signed in one after another, each with its own Client ID.
+ */
 object Auth {
+    const val TRAKT = "trakt"
+
+    fun simklKey(accountId: String): String = "simkl:$accountId"
+
+    private fun accountOf(svc: String): SimklAccount? =
+        if (svc.startsWith("simkl:")) SimklAccounts.get(svc.removePrefix("simkl:")) else null
+
     private val states = ConcurrentHashMap<String, AuthState>()
-    private val gens = mapOf("trakt" to AtomicInteger(), "simkl" to AtomicInteger())
+    private val gens = ConcurrentHashMap<String, AtomicInteger>()
+
+    private fun counter(svc: String): AtomicInteger = gens.getOrPut(svc) { AtomicInteger() }
 
     @Volatile
     var onChange: (() -> Unit)? = null
@@ -28,21 +43,29 @@ object Auth {
     fun state(svc: String): AuthState? = states[svc]
 
     private fun set(svc: String, gen: Int, st: AuthState) {
-        if (gens.getValue(svc).get() != gen) return
+        if (counter(svc).get() != gen) return
         states[svc] = st
         onChange?.invoke()
     }
 
     /** Returns an error message, or null when the login started. */
     fun start(svc: String): String? {
-        val ready = if (svc == "trakt") Store.traktClientId.isNotEmpty() else Store.simklClientId.isNotEmpty()
-        if (!ready) return "Save your Client ID first."
-        val gen = gens.getValue(svc).incrementAndGet()
-        states[svc] = AuthState("starting", "Contacting " + (if (svc == "trakt") "Trakt" else "Simkl") + "...")
+        val acc = accountOf(svc)
+        val name: String
+        if (svc == TRAKT) {
+            if (Store.traktClientId.isEmpty()) return "Save your Trakt Client ID first."
+            name = "Trakt"
+        } else {
+            if (acc == null) return "That Simkl account does not exist any more."
+            if (acc.clientId.isEmpty()) return "Save the Client ID of '${acc.label}' first."
+            name = "Simkl"
+        }
+        val gen = counter(svc).incrementAndGet()
+        states[svc] = AuthState("starting", "Contacting $name...")
         onChange?.invoke()
         Thread {
             try {
-                if (svc == "trakt") runTrakt(gen) else runSimkl(gen)
+                if (acc == null) runTrakt(gen) else runSimkl(svc, acc, gen)
             } catch (e: Exception) {
                 set(svc, gen, AuthState("error", e.message ?: e.toString()))
             }
@@ -51,9 +74,16 @@ object Auth {
     }
 
     fun disconnect(svc: String) {
-        gens.getValue(svc).incrementAndGet()
+        counter(svc).incrementAndGet()
         states.remove(svc)
-        if (svc == "trakt") Store.clearTrakt() else Store.clearSimkl()
+        if (svc == TRAKT) Store.clearTrakt() else accountOf(svc)?.clearTokens()
+        onChange?.invoke()
+    }
+
+    /** Forgets the on-screen state of a login (used when a Simkl account is removed). */
+    fun drop(svc: String) {
+        counter(svc).incrementAndGet()
+        states.remove(svc)
         onChange?.invoke()
     }
 
@@ -65,14 +95,14 @@ object Auth {
         )
         val d = first.obj()
         if (first.status != 200 || d == null) {
-            set("trakt", gen, AuthState("error", "Trakt refused the Client ID (${first.status}). Check it."))
+            set(TRAKT, gen, AuthState("error", "Trakt refused the Client ID (${first.status}). Check it."))
             return
         }
         val deviceCode = d.getString("device_code")
         val deadline = System.currentTimeMillis() + d.optLong("expires_in", 600L) * 1000L
         var interval = d.optLong("interval", 5L)
         set(
-            "trakt", gen,
+            TRAKT, gen,
             AuthState(
                 "pending", "Open the link, sign in to Trakt and enter the code.",
                 d.getString("user_code"), d.optString("verification_url", "https://trakt.tv/activate")
@@ -80,7 +110,7 @@ object Auth {
         )
         while (System.currentTimeMillis() < deadline) {
             Thread.sleep(interval * 1000L)
-            if (gens.getValue("trakt").get() != gen) return
+            if (counter(TRAKT).get() != gen) return
             val body = JSONObject()
             body.put("code", deviceCode)
             body.put("client_id", cid)
@@ -93,7 +123,7 @@ object Auth {
                 } catch (e: Exception) {
                     ""
                 }
-                set("trakt", gen, AuthState("done", "Trakt connected.$note"))
+                set(TRAKT, gen, AuthState("done", "Trakt connected.$note"))
                 return
             }
             if (p.status == 400) continue
@@ -108,21 +138,21 @@ object Auth {
                 418 -> "Access was denied on Trakt."
                 else -> "Trakt error ${p.status}: ${p.body.take(150)}"
             }
-            set("trakt", gen, AuthState("error", msg))
+            set(TRAKT, gen, AuthState("error", msg))
             return
         }
-        set("trakt", gen, AuthState("error", "The code expired. Tap Connect again."))
+        set(TRAKT, gen, AuthState("error", "The code expired. Tap Connect again."))
     }
 
-    private fun runSimkl(gen: Int) {
-        val cid = Store.simklClientId
+    private fun runSimkl(svc: String, acc: SimklAccount, gen: Int) {
+        val cid = acc.clientId
         val first = Net.call(
             "POST", Simkl.BASE + "/oauth2/device",
             formBody = Net.form("client_id" to cid, "scope" to "media:read media:write")
         )
         if (first.status == 401) {
             set(
-                "simkl", gen,
+                svc, gen,
                 AuthState(
                     "error",
                     "This Simkl app isn't an OAuth 2.0 (AUTH V2) app. Register a new one at simkl.com/settings/developer and use its Client ID."
@@ -132,7 +162,7 @@ object Auth {
         }
         val d = first.obj()
         if (first.status != 200 || d == null) {
-            set("simkl", gen, AuthState("error", "Simkl refused the Client ID (${first.status}): ${first.body.take(150)}"))
+            set(svc, gen, AuthState("error", "Simkl refused the Client ID (${first.status}): ${first.body.take(150)}"))
             return
         }
         val deviceCode = d.getString("device_code")
@@ -140,12 +170,12 @@ object Auth {
         val deadline = System.currentTimeMillis() + minOf(d.optLong("expires_in", 900L), 900L) * 1000L
         var interval = d.optLong("interval", 5L)
         set(
-            "simkl", gen,
+            svc, gen,
             AuthState("pending", "Open the link, sign in to Simkl and tap Allow.", d.getString("user_code"), link)
         )
         while (System.currentTimeMillis() < deadline) {
             Thread.sleep(interval * 1000L)
-            if (gens.getValue("simkl").get() != gen) return
+            if (counter(svc).get() != gen) return
             val p = Net.call(
                 "POST", Simkl.BASE + "/oauth2/token",
                 formBody = Net.form(
@@ -156,21 +186,21 @@ object Auth {
             )
             val o = p.obj()
             if (p.status == 200 && o != null && o.has("access_token")) {
-                Simkl.saveTokens(o)
+                Simkl.saveTokens(acc, o)
                 val scope = o.optString("scope", "")
                 // Only complain when Simkl names scopes and media:write is missing (some answers leave the field out).
                 if (scope.isNotEmpty() && !scope.contains("media:write")) {
                     set(
-                        "simkl", gen,
+                        svc, gen,
                         AuthState("error", "Connected, but Simkl only granted '$scope'. Writing history needs media:write. Connect again.")
                     )
                 } else {
                     val note = try {
-                        AccountCheck.simkl()
+                        AccountCheck.simkl(acc)
                     } catch (e: Exception) {
                         ""
                     }
-                    set("simkl", gen, AuthState("done", "Simkl connected.$note"))
+                    set(svc, gen, AuthState("done", "Simkl connected.$note"))
                 }
                 return
             }
@@ -181,10 +211,10 @@ object Auth {
                 continue
             }
             if (err == "expired_token") break
-            set("simkl", gen, AuthState("error", "Simkl error ${p.status}: ${p.body.take(150)}"))
+            set(svc, gen, AuthState("error", "Simkl error ${p.status}: ${p.body.take(150)}"))
             return
         }
-        set("simkl", gen, AuthState("error", "The code expired. Tap Connect again."))
+        set(svc, gen, AuthState("error", "The code expired. Tap Connect again."))
     }
 }
 

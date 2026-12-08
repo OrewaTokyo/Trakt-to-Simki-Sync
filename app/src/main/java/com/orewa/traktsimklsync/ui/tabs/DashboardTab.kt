@@ -11,6 +11,7 @@ import android.widget.TextView
 import com.orewa.traktsimklsync.background.job.AutoSync
 import com.orewa.traktsimklsync.core.retry.Cooldown
 import com.orewa.traktsimklsync.core.util.nowSec
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.RunLog
 import com.orewa.traktsimklsync.data.store.RunRecord
 import com.orewa.traktsimklsync.data.store.Store
@@ -161,19 +162,30 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         val todayUse = snap[snap.size - 1]
 
         // ---- API usage today ----
-        val quota = Simkl.dailyQuota(Store.simklPlan)
+        // Every connected Simkl account has its own daily allowance: the bar compares all Simkl requests with their sum.
+        val accounts = SimklAccounts.all()
+        val counted = accounts.filter { it.connected }.ifEmpty { accounts }
+        val quota = if (counted.isEmpty()) Simkl.dailyQuota("") else counted.sumOf { Simkl.dailyQuota(it.plan) }
         val used = todayUse.simkl
         val frac = if (quota > 0) used * 100 / quota else 0
         simklBig.text = "$used / $quota"
         simklBar.progress = minOf(100, frac)
         tint(simklBar, if (frac >= 90) pal.err else if (frac >= 70) pal.warn else pal.ok)
-        val plan = if (Store.simklPlan.isEmpty()) "free" else Store.simklPlan
-        val reported = if (Store.simklLeftDay == day && Store.simklLeft >= 0) {
-            " Simkl itself reports ${Store.simklLeft} left."
+        val planText = if (counted.size > 1) {
+            counted.size.toString() + " accounts'"
         } else {
-            ""
+            (if (counted.isEmpty() || counted[0].plan.isEmpty()) "free" else counted[0].plan) + " plan's"
         }
-        simklSub.text = "$frac% of the $plan plan's daily allowance used. Resets at midnight US Eastern.$reported" +
+        var leftSum = 0
+        var leftKnown = 0
+        for (a in counted) {
+            if (a.requestsLeftDay == day && a.requestsLeft >= 0) {
+                leftSum += a.requestsLeft
+                leftKnown++
+            }
+        }
+        val reported = if (leftKnown > 0) " Simkl itself reports $leftSum left" + (if (counted.size > 1) " (all accounts)." else ".") else ""
+        simklSub.text = "$frac% of the $planText daily allowance used. Resets at midnight US Eastern.$reported" +
             (if (todayUse.failed > 0) " ${todayUse.failed} request(s) failed today." else "")
         traktBig.text = todayUse.trakt.toString() + " reads"
         traktSub.text = "Trakt allows about 1000 reads per 5 minutes; a full history read is roughly 15. " +
@@ -212,14 +224,28 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
 
         // ---- library health ----
         healthBox.removeAllViews()
-        healthRow("Plays remembered", Store.syncedCount.toString(), pal.fg)
-        healthRow("Unmatched titles", Store.unmatchedTitleCount.toString(), if (Store.unmatchedTitleCount > 0L) pal.warn else pal.ok)
-        healthRow("Gaps found by Verify", Store.gapCount.toString(), if (Store.gapCount > 0L) pal.warn else pal.ok)
+        val gapTotal = SimklAccounts.gapTotal()
+        val unmatchedTitles = SimklAccounts.unmatchedTitlesTotal()
+        if (accounts.size > 1) {
+            // One block per account: the same plays are remembered once for each account.
+            for (a in accounts) {
+                healthRow(a.describe(), a.syncedCount.toString() + " plays", pal.fg)
+                healthRow("   last sync", if (a.lastSync.isEmpty()) "never" else a.lastSync, if (a.lastMessage.startsWith("Failed")) pal.err else pal.muted)
+            }
+        } else {
+            healthRow("Plays remembered", SimklAccounts.syncedTotal().toString(), pal.fg)
+        }
+        healthRow("Unmatched titles", unmatchedTitles.toString(), if (unmatchedTitles > 0L) pal.warn else pal.ok)
+        healthRow("Gaps found by Verify", gapTotal.toString(), if (gapTotal > 0L) pal.warn else pal.ok)
         val last = Store.lastSync
         healthRow("Last sync", if (last.isEmpty()) "never" else last, pal.fg)
         healthRow("Auto-sync", if (Store.autoSync) (if (Store.autoWifiOnly) "on, Wi-Fi only" else "on") else "off", if (Store.autoSync) pal.ok else pal.muted)
         val deep = Store.deepCheckDays
-        val lastFull = Store.lastFullRead
+        // The next deep check is the earliest one due among the accounts that already did a full read.
+        var lastFull = 0L
+        for (a in accounts) {
+            if (a.lastFullRead != 0L && (lastFull == 0L || a.lastFullRead < lastFull)) lastFull = a.lastFullRead
+        }
         val deepText = if (lastFull == 0L) {
             "not yet"
         } else if (deep == 0) {

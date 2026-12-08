@@ -9,6 +9,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.orewa.traktsimklsync.background.job.AutoSync
+import com.orewa.traktsimklsync.data.accounts.SimklAccount
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.net.auth.Auth
 import com.orewa.traktsimklsync.ui.Actions
@@ -30,26 +32,38 @@ class AccountViews(
     var url: String = ""
 }
 
-/** Accounts, API keys, sync options, the Discord report and the About card. */
+/** The card of one Simkl account: its name, its own Client ID box, its login and the rename / remove links. */
+class SimklCard(
+    val accountId: String,
+    val root: LinearLayout,
+    val name: TextView,
+    val views: AccountViews,
+    val etClientId: EditText
+) {
+    /** What the Client ID box held when it was last loaded or saved: only a changed box is written back. */
+    var snapClientId: String = ""
+}
+
+/** Accounts (Trakt and any number of Simkl accounts), API keys, sync options, the Discord report and the About card. */
 class SettingsTab(private val kit: UiKit, private val act: Actions) {
     val view: ScrollView
 
     val trakt: AccountViews
-    val simkl: AccountViews
     private val keysToggle: TextView
     private val keysBody: LinearLayout
     private val etTraktId: EditText
     private val etTraktSecret: EditText
     private val etTraktRedirect: EditText
-    private val etSimklId: EditText
     private val etDiscord: EditText
+    private val simklList: LinearLayout
+    private val cards = LinkedHashMap<String, SimklCard>()
+    private var cardsSignature = "-"
     var keysOpen: Boolean = false
 
-    // What the key boxes held when they were last loaded or saved: only changed boxes are written back.
+    // What the Trakt key boxes held when they were last loaded or saved: only changed boxes are written back.
     private var snapTraktId = ""
     private var snapTraktSecret = ""
     private var snapTraktRedirect = ""
-    private var snapSimklId = ""
 
     private fun accountBlock(svc: String, title: String): AccountViews {
         val pal = kit.pal
@@ -78,56 +92,73 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         return views
     }
 
+    private fun head(a: AccountViews, name: TextView): LinearLayout {
+        val head = kit.horizontal()
+        head.gravity = Gravity.CENTER_VERTICAL
+        val names = kit.vertical()
+        names.addView(name)
+        names.addView(a.status)
+        head.addView(names, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(a.connect)
+        head.addView(a.disconnect, kit.wrap(8))
+        return head
+    }
+
+    private fun link(label: String, onClick: () -> Unit): TextView {
+        val t = kit.text(label, 14f, kit.pal.accent, true)
+        t.setPadding(0, kit.dp(10), kit.dp(18), kit.dp(4))
+        t.setOnClickListener { onClick() }
+        return t
+    }
+
     init {
         val pal = kit.pal
         val (sv, body) = kit.page()
         view = sv
         body.addView(kit.pageTitle("Settings"))
 
-        // ---- accounts ----
-        body.addView(kit.sectionLabel("Accounts"))
-        val accounts = kit.card()
-        trakt = accountBlock("trakt", "Trakt")
-        simkl = accountBlock("simkl", "Simkl")
-        var firstAccount = true
-        for (a in listOf(trakt, simkl)) {
-            if (!firstAccount) kit.addDivider(accounts, 14, 14)
-            firstAccount = false
-            val head = kit.horizontal()
-            head.gravity = Gravity.CENTER_VERTICAL
-            val names = kit.vertical()
-            names.addView(kit.text(a.title, 16f, pal.fg, true))
-            names.addView(a.status)
-            head.addView(names, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            head.addView(a.connect)
-            head.addView(a.disconnect, kit.wrap(8))
-            accounts.addView(head)
-            accounts.addView(a.box, kit.lp(10, 0))
-        }
-
-        kit.addDivider(accounts, 16, 0)
+        // ---- Trakt ----
+        body.addView(kit.sectionLabel("Trakt"))
+        val traktCard = kit.card()
+        trakt = accountBlock(Auth.TRAKT, "Trakt")
+        traktCard.addView(head(trakt, kit.text("Trakt", 16f, pal.fg, true)))
+        traktCard.addView(trakt.box, kit.lp(10, 0))
+        kit.addDivider(traktCard, 16, 0)
         keysToggle = kit.text("", 14f, pal.accent, true)
         keysToggle.setPadding(0, kit.dp(14), 0, kit.dp(4))
         keysToggle.setOnClickListener {
             keysOpen = !keysOpen
             act.render()
         }
-        accounts.addView(keysToggle)
+        traktCard.addView(keysToggle)
         keysBody = kit.vertical()
         etTraktId = kit.edit("Trakt Client ID", false, 7001)
         etTraktSecret = kit.edit("Trakt Client Secret (optional - leave empty if none)", true, 7002)
         etTraktRedirect = kit.edit("Trakt redirect URI (optional)", false, 7006)
-        etSimklId = kit.edit("Simkl Client ID", false, 7003)
         keysBody.addView(etTraktId)
         keysBody.addView(etTraktSecret)
         keysBody.addView(etTraktRedirect)
-        keysBody.addView(etSimklId)
         keysBody.addView(kit.btn("Save keys", Kind.PRIMARY) {
             act.saveKeysFromForm()
             kit.toast("Saved.")
         }, kit.lp(10, 0))
-        accounts.addView(keysBody)
-        body.addView(accounts, kit.lp(0, 12))
+        traktCard.addView(keysBody)
+        body.addView(traktCard, kit.lp(0, 12))
+
+        // ---- Simkl accounts ----
+        body.addView(kit.sectionLabel("Simkl accounts"))
+        body.addView(
+            kit.text(
+                "Add one Simkl account for each person or profile that should get your Trakt history. " +
+                    "Each account needs its own Simkl API key (Client ID): register one app per account at " +
+                    "simkl.com/settings/developer. Tap Sync once and every connected account is updated from Trakt.",
+                13f, pal.muted, false
+            ),
+            kit.lp(0, 10)
+        )
+        simklList = kit.vertical()
+        body.addView(simklList, kit.lp(0, 0))
+        body.addView(kit.btn("Add Simkl account", Kind.TONAL) { act.onAddSimklAccount() }, kit.lp(2, 12))
 
         // ---- sync options ----
         body.addView(kit.sectionLabel("Sync options"))
@@ -147,7 +178,7 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         )
         kit.addDivider(options, 0, 0)
         options.addView(
-            kit.switchRow("Auto-sync about once a day", "Runs after your first sync. One cheap Trakt check; Simkl is only contacted when there is something new.", Store.autoSync) {
+            kit.switchRow("Auto-sync about once a day", "Runs after your first sync. One cheap Trakt check; Simkl is only contacted when there is something new. Every account that finished its first sync is updated.", Store.autoSync) {
                 Store.autoSync = it
                 AutoSync.apply(kit.ctx, true)
                 if (it) act.askNotifications()
@@ -187,7 +218,7 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         // ---- discord ----
         body.addView(kit.sectionLabel("Discord report"))
         val discord = kit.card()
-        discord.addView(kit.cardText("Get a report after every sync that found something (or failed). Create a webhook in Discord (channel settings > Integrations > Webhooks) and paste its URL."))
+        discord.addView(kit.cardText("Get a report after every sync that found something (or failed), with one line per Simkl account. Create a webhook in Discord (channel settings > Integrations > Webhooks) and paste its URL."))
         etDiscord = kit.edit("Discord webhook URL", true, 7007)
         discord.addView(etDiscord)
         discord.addView(
@@ -216,14 +247,57 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
             kit.cardText(
                 "Trakt is read-only: the app only reads your history and never changes your Trakt account. " +
                     "Logins, keys and the webhook are encrypted on this phone. " +
-                    "Simkl limits: 1 write per second; free accounts get 500 requests a day."
+                    "Simkl limits: 1 write per second; free accounts get 500 requests a day (each account has its own allowance)."
             )
         )
         body.addView(about, kit.lp(0, 0))
 
         reloadKeys()
         etDiscord.setText(Store.discordWebhook)
-        keysOpen = Store.traktClientId.isEmpty() || Store.simklClientId.isEmpty()
+        keysOpen = Store.traktClientId.isEmpty()
+        rebuildCards()
+    }
+
+    // ---- Simkl account cards ----
+
+    private fun signature(): String = SimklAccounts.all().joinToString("|") { it.id + ":" + it.label }
+
+    /** Builds one card per Simkl account. Called when accounts were added, removed or renamed. */
+    private fun rebuildCards() {
+        val pal = kit.pal
+        // Keep what was typed in a Client ID box but not saved yet.
+        val typed = HashMap<String, String>()
+        for ((id, c) in cards) typed[id] = c.etClientId.text.toString()
+        val old = HashMap<String, SimklCard>(cards)
+        simklList.removeAllViews()
+        cards.clear()
+        val all = SimklAccounts.all()
+        if (all.isEmpty()) {
+            val empty = kit.card()
+            empty.addView(kit.cardTitle("No Simkl account yet"))
+            empty.addView(kit.cardText("Tap Add Simkl account, paste that account's Client ID, then Connect."))
+            simklList.addView(empty, kit.lp(0, 10))
+        }
+        for (acc in all) {
+            val card = kit.card()
+            val views = accountBlock(Auth.simklKey(acc.id), acc.label)
+            val name = kit.text(acc.label, 16f, pal.fg, true)
+            card.addView(head(views, name))
+            val et = kit.edit("Simkl Client ID (API key of this account)", false, View.generateViewId())
+            card.addView(et, kit.lp(10, 0))
+            card.addView(views.box, kit.lp(10, 0))
+            val links = kit.horizontal()
+            links.addView(link("Rename") { act.onRenameSimklAccount(acc.id) })
+            links.addView(link("Remove") { act.onRemoveSimklAccount(acc.id) })
+            card.addView(links)
+            simklList.addView(card, kit.lp(0, 10))
+            val sc = SimklCard(acc.id, card, name, views, et)
+            sc.snapClientId = acc.clientId
+            val t = typed[acc.id]
+            et.setText(if (t != null && old.containsKey(acc.id)) t else acc.clientId)
+            cards[acc.id] = sc
+        }
+        cardsSignature = signature()
     }
 
     /** Puts the saved values into the key boxes (also after a Restore). */
@@ -231,11 +305,12 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         snapTraktId = Store.traktClientId
         snapTraktSecret = Store.traktClientSecret
         snapTraktRedirect = Store.traktRedirect
-        snapSimklId = Store.simklClientId
         etTraktId.setText(snapTraktId)
         etTraktSecret.setText(snapTraktSecret)
         etTraktRedirect.setText(snapTraktRedirect)
-        etSimklId.setText(snapSimklId)
+        // The Simkl boxes are rebuilt from the saved Client IDs (anything typed but not saved is dropped).
+        cards.clear()
+        rebuildCards()
     }
 
     /**
@@ -247,7 +322,6 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         val tId = etTraktId.text.toString().trim()
         val tSecret = etTraktSecret.text.toString().trim()
         val tRedirect = etTraktRedirect.text.toString().trim()
-        val sId = etSimklId.text.toString().trim()
         if (tId != snapTraktId) {
             if (snapTraktId.isNotEmpty() && Store.traktConnected) {
                 Store.clearTrakt()
@@ -264,33 +338,41 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
             Store.traktRedirect = tRedirect
             snapTraktRedirect = tRedirect
         }
-        if (sId != snapSimklId) {
-            if (snapSimklId.isNotEmpty() && Store.simklConnected) {
-                Store.clearSimkl()
-                notes.add("Simkl Client ID changed, so Simkl was signed out. Connect it again.")
+        for ((id, c) in cards) {
+            val acc: SimklAccount = SimklAccounts.get(id) ?: continue
+            val sId = c.etClientId.text.toString().trim()
+            if (sId != c.snapClientId) {
+                if (c.snapClientId.isNotEmpty() && acc.connected) {
+                    acc.clearTokens()
+                    notes.add("The Client ID of '${acc.label}' changed, so it was signed out. Connect it again.")
+                }
+                acc.clientId = sId
+                c.snapClientId = sId
             }
-            Store.simklClientId = sId
-            snapSimklId = sId
         }
         return notes.joinToString(" ")
     }
 
     fun webhookText(): String = etDiscord.text.toString().trim()
 
-    fun render(traktOn: Boolean, simklOn: Boolean, traktBroken: Boolean, simklBroken: Boolean) {
-        renderAccount(trakt, traktOn, traktBroken)
-        renderAccount(simkl, simklOn, simklBroken)
-        keysToggle.text = if (keysOpen) "API keys  \u25B4" else "API keys  \u25BE"
+    fun render(traktOn: Boolean, traktBroken: Boolean) {
+        if (signature() != cardsSignature) rebuildCards()
+        renderAccount(trakt, traktOn, traktBroken, Store.traktAccountId)
+        for ((id, c) in cards) {
+            val acc = SimklAccounts.get(id) ?: continue
+            val who = if (acc.plan.isEmpty()) "" else acc.plan + " plan"
+            renderAccount(c.views, acc.connected, acc.unreadable, who)
+        }
+        keysToggle.text = if (keysOpen) "Trakt API keys  \u25B4" else "Trakt API keys  \u25BE"
         keysBody.visibility = if (keysOpen) View.VISIBLE else View.GONE
     }
 
-    private fun renderAccount(a: AccountViews, connected: Boolean, broken: Boolean) {
+    private fun renderAccount(a: AccountViews, connected: Boolean, broken: Boolean, who: String) {
         val pal = kit.pal
-        val who = if (a.svc == "trakt") Store.traktAccountId else Store.simklPlan
         a.status.text = if (broken) {
             "The saved login can't be read any more. Tap Reconnect."
         } else if (connected) {
-            if (who.isEmpty()) "Connected" else if (a.svc == "trakt") "Connected as $who" else "Connected - $who plan"
+            if (who.isEmpty()) "Connected" else if (a.svc == Auth.TRAKT) "Connected as $who" else "Connected - $who"
         } else {
             "Not connected"
         }

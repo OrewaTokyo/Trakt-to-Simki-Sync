@@ -60,11 +60,24 @@ object Discord {
         }
 
         val fields = JSONArray()
-        fields.put(field("Added to Simkl", "${r.movies} movies, ${r.episodes} episodes", true))
+        fields.put(field(if (r.accounts.size > 1) "Added to Simkl (all accounts)" else "Added to Simkl", "${r.movies} movies, ${r.episodes} episodes", true))
         fields.put(field("Trakt plays read", "${r.read} (${r.toSend} new)", true))
         fields.put(field("Requests", "Trakt $traktReads reads, Simkl $simklWrites writes", true))
         val left = r.simklLeft
-        if (left != null) fields.put(field("Simkl requests left today", left.toString(), true))
+        if (left != null && r.accounts.size <= 1) fields.put(field("Simkl requests left today", left.toString(), true))
+        if (r.accounts.size > 1) {
+            // One line per Simkl account, so a failure of one is easy to see.
+            for (a in r.accounts) {
+                val line = if (!a.ok) {
+                    "\u274C " + a.message
+                } else if (a.nothingNew) {
+                    "Nothing new"
+                } else {
+                    "${a.movies} movies, ${a.episodes} episodes" + (if (a.simklLeft != null) " (${a.simklLeft} requests left)" else "")
+                }
+                fields.put(field("Simkl: " + a.label, line, false))
+            }
+        }
         if (r.unmatched.isNotEmpty()) {
             val sb = StringBuilder()
             for (u in r.unmatched.take(8)) {

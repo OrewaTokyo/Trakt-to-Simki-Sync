@@ -8,12 +8,14 @@ import android.os.Looper
 import com.orewa.traktsimklsync.background.notify.Notifier
 import com.orewa.traktsimklsync.background.surface.SyncWidget
 import com.orewa.traktsimklsync.core.engine.SyncEngine
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.report.diag.Diag
 
 /**
  * The daily job. It only runs an incremental sync (after your first full sync has finished): one cheap
- * Trakt check, and Simkl is only contacted when Trakt has new plays.
+ * Trakt check, and Simkl is only contacted when Trakt has new plays. Every Simkl account that finished its
+ * first sync is updated; an account added later waits for its first manual sync.
  */
 class AutoSyncJob : JobService() {
     private val main = Handler(Looper.getMainLooper())
@@ -23,8 +25,7 @@ class AutoSyncJob : JobService() {
         Diag.init(this)
         val ready = Store.autoSync &&
             Store.traktConnected &&
-            Store.simklConnected &&
-            Store.traktCursor.isNotEmpty()
+            SimklAccounts.usable().any { it.traktCursor.isNotEmpty() }
         Diag.line("job", "onStartJob ready=$ready syncRunning=${SyncEngine.running}")
         if (!ready || SyncEngine.running) return false
         val started = SyncEngine.start(false, "Auto-sync") { r ->

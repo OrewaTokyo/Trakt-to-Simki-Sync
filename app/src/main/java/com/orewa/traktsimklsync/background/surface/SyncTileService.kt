@@ -2,6 +2,7 @@ package com.orewa.traktsimklsync.background.surface
 
 import com.orewa.traktsimklsync.background.service.SyncService
 import com.orewa.traktsimklsync.core.engine.SyncEngine
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.Store
 import android.os.Build
 import android.os.Handler
@@ -26,7 +27,7 @@ class SyncTileService : TileService() {
         super.onStopListening()
     }
 
-    private fun ready(): Boolean = Store.traktConnected && Store.simklConnected
+    private fun ready(): Boolean = Store.traktConnected && SimklAccounts.anyConnected()
 
     private fun refreshTile() {
         val tile = qsTile ?: return

@@ -8,6 +8,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.ui.Actions
 import com.orewa.traktsimklsync.ui.TAB_SETTINGS
@@ -35,6 +36,10 @@ class SyncTab(private val kit: UiKit, private val act: Actions) {
     private val lastCard: LinearLayout
     private val lastTime: TextView
     private val lastMsg: TextView
+    private val accountsCard: LinearLayout
+    private val accountsBody: LinearLayout
+    private var accountsText = "-"
+    private val statRememberedBox: LinearLayout
     private val statRemembered = TextView(kit.ctx)
     private val statUnmatched = TextView(kit.ctx)
     private val statAdded = TextView(kit.ctx)
@@ -92,9 +97,17 @@ class SyncTab(private val kit: UiKit, private val act: Actions) {
         lastCard.addView(lastMsg)
         body.addView(lastCard, kit.lp(0, 14))
 
+        // One line per Simkl account (shown only when there are two or more).
+        accountsCard = kit.card()
+        accountsCard.addView(kit.text("SIMKL ACCOUNTS", 11f, pal.muted, true))
+        accountsBody = kit.vertical()
+        accountsCard.addView(accountsBody, kit.lp(6, 0))
+        body.addView(accountsCard, kit.lp(0, 14))
+
+        statRememberedBox = kit.stat(statRemembered, "Plays remembered")
         body.addView(
             kit.rowOf(
-                kit.stat(statRemembered, "Plays remembered"),
+                statRememberedBox,
                 kit.stat(statUnmatched, "Unmatched titles"),
                 kit.stat(statAdded, "Added last sync")
             ),
@@ -113,15 +126,25 @@ class SyncTab(private val kit: UiKit, private val act: Actions) {
 
     fun render(s: ViewState) {
         val pal = kit.pal
+        val accounts = SimklAccounts.all()
+        val many = accounts.size > 1
         kit.setChip(chipTrakt, if (s.traktBroken) "\u25CF Trakt - reconnect" else "\u25CF Trakt", if (s.traktBroken) pal.err else if (s.traktOn) pal.ok else pal.muted)
-        kit.setChip(chipSimkl, if (s.simklBroken) "\u25CF Simkl - reconnect" else "\u25CF Simkl", if (s.simklBroken) pal.err else if (s.simklOn) pal.ok else pal.muted)
-        val plan = Store.simklPlan
+        val simklLabel = if (s.simklBroken) {
+            "\u25CF Simkl - reconnect"
+        } else if (many) {
+            "\u25CF Simkl " + s.simklConnected + "/" + s.simklTotal
+        } else {
+            "\u25CF Simkl"
+        }
+        kit.setChip(chipSimkl, simklLabel, if (s.simklBroken) pal.err else if (s.simklOn) pal.ok else pal.muted)
+        val plan = if (accounts.size == 1) accounts[0].plan else ""
         if (s.simklOn && plan.isNotEmpty()) {
             kit.setChip(chipPlan, plan.uppercase(), pal.accent)
             chipPlan.visibility = View.VISIBLE
         } else {
             chipPlan.visibility = View.GONE
         }
+        renderAccounts(many)
 
         val ready = s.ready
         val lastSync = Store.lastSync
@@ -147,7 +170,7 @@ class SyncTab(private val kit: UiKit, private val act: Actions) {
         } else if (s.running) {
             if (s.total > 0) "Batch " + s.done + " of " + s.total else "Working..."
         } else if (lastSync.isEmpty()) {
-            "Tap Sync now to copy your Trakt history to Simkl."
+            if (many) "Tap Sync now to copy your Trakt history to all your Simkl accounts." else "Tap Sync now to copy your Trakt history to Simkl."
         } else {
             "Nothing is running."
         }
@@ -182,8 +205,53 @@ class SyncTab(private val kit: UiKit, private val act: Actions) {
             lastMsg.setTextColor(if (m.startsWith("Failed")) pal.err else pal.muted)
         }
 
-        statRemembered.text = Store.syncedCount.toString()
-        statUnmatched.text = Store.unmatchedTitleCount.toString()
+        statRemembered.text = SimklAccounts.syncedTotal().toString()
+        (statRememberedBox.getChildAt(1) as TextView).text = if (many) "Plays remembered (all accounts)" else "Plays remembered"
+        statUnmatched.text = SimklAccounts.unmatchedTitlesTotal().toString()
         statAdded.text = (Store.lastMovies + Store.lastEpisodes).toString()
+    }
+
+    /** The per-account list: connection dot, name and plan, and what the account got last time. */
+    private fun renderAccounts(many: Boolean) {
+        accountsCard.visibility = if (many) View.VISIBLE else View.GONE
+        if (!many) return
+        val pal = kit.pal
+        val accounts = SimklAccounts.all()
+        val sb = StringBuilder()
+        for (a in accounts) {
+            sb.append(a.id).append('|').append(a.label).append('|').append(a.plan).append('|').append(a.connected)
+                .append('|').append(a.unreadable).append('|').append(a.lastSync).append('|').append(a.lastMovies)
+                .append('|').append(a.lastEpisodes).append('|').append(a.lastMessage).append('\n')
+        }
+        val text = sb.toString()
+        if (text == accountsText) return
+        accountsText = text
+        accountsBody.removeAllViews()
+        var first = true
+        for (a in accounts) {
+            if (!first) kit.addDivider(accountsBody, 10, 10)
+            first = false
+            val color = if (a.unreadable) pal.err else if (a.connected) pal.ok else pal.muted
+            val row = kit.horizontal()
+            row.addView(kit.text("\u25CF", 14f, color, true), kit.wrap(0))
+            val col = kit.vertical()
+            col.addView(kit.text(a.describe(), 15f, pal.fg, true))
+            val sub = if (a.unreadable) {
+                "Reconnect needed"
+            } else if (!a.connected) {
+                "Not connected"
+            } else if (a.lastSync.isEmpty()) {
+                "Not synced yet"
+            } else {
+                a.lastSync + "  -  " + a.lastMovies + " movies, " + a.lastEpisodes + " episodes"
+            }
+            val subView = kit.text(sub, 13f, if (a.lastMessage.startsWith("Failed")) pal.err else pal.muted, false)
+            col.addView(subView)
+            if (a.lastMessage.startsWith("Failed")) col.addView(kit.text(a.lastMessage, 12f, pal.err, false))
+            val p = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            p.leftMargin = kit.dp(10)
+            row.addView(col, p)
+            accountsBody.addView(row)
+        }
     }
 }

@@ -3,6 +3,7 @@ package com.orewa.traktsimklsync.core.retry
 import com.orewa.traktsimklsync.core.batch.failedKeys
 import com.orewa.traktsimklsync.core.engine.SyncEngine
 import com.orewa.traktsimklsync.core.util.jstr
+import com.orewa.traktsimklsync.data.accounts.SimklAccount
 import com.orewa.traktsimklsync.net.http.Cancel
 import com.orewa.traktsimklsync.net.simkl.Simkl
 import com.orewa.traktsimklsync.report.diag.Diag
@@ -40,6 +41,7 @@ class RetryTally {
  */
 object RetryLadder {
     fun run(
+        acc: SimklAccount,
         items: List<RetryItem>,
         overrides: MutableSet<String>,
         modes: MutableMap<String, String>,
@@ -60,7 +62,7 @@ object RetryLadder {
             }
             if (attempts.isEmpty()) continue
             SyncEngine.log("Retry ${RetryShape.label(step)}: ${attempts.size} title(s)...")
-            val res = sendAttempts(attempts, tally)
+            val res = sendAttempts(acc, attempts, tally)
             val next = ArrayList<RetryItem>()
             var ok = 0
             for (ri in pending) {
@@ -91,7 +93,7 @@ object RetryLadder {
      * Sends attempts in groups of at most 600 episodes. Never throws on a bad answer: the group just counts as
      * not matched. An item only counts as matched when Simkl answered properly and did not list it in not_found.
      */
-    private fun sendAttempts(attempts: List<Attempt>, tally: RetryTally): SendResult {
+    private fun sendAttempts(acc: SimklAccount, attempts: List<Attempt>, tally: RetryTally): SendResult {
         val failed = HashSet<String>()
         val attempted = HashSet<String>()
         var stopped = false
@@ -139,7 +141,7 @@ object RetryLadder {
             val payload = JSONObject()
             for ((name, arr) in buckets) payload.put(name, arr)
             val sendStart = System.currentTimeMillis()
-            val r = Simkl.postHistory(payload)
+            val r = Simkl.postHistory(acc, payload)
             Diag.sendMs = Diag.sendMs + (System.currentTimeMillis() - sendStart)
             val o = r.obj()
             for (a in group) attempted.add(a.ri.key)

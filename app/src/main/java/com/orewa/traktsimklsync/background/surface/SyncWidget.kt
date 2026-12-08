@@ -3,6 +3,7 @@ package com.orewa.traktsimklsync.background.surface
 import com.orewa.traktsimklsync.R
 import com.orewa.traktsimklsync.background.service.SyncService
 import com.orewa.traktsimklsync.core.engine.SyncEngine
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.ui.MainActivity
 import android.app.PendingIntent
@@ -45,7 +46,7 @@ class SyncWidget : AppWidgetProvider() {
 
         private fun build(ctx: Context): RemoteViews {
             val v = RemoteViews(ctx.packageName, R.layout.widget_sync)
-            val ready = Store.traktConnected && Store.simklConnected
+            val ready = Store.traktConnected && SimklAccounts.anyConnected()
             val running = SyncEngine.running
 
             val status = if (!ready) {

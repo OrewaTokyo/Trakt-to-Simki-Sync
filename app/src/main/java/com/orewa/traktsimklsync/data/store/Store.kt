@@ -2,13 +2,16 @@ package com.orewa.traktsimklsync.data.store
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.security.Crypto
 import com.orewa.traktsimklsync.net.http.SyncError
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * App-private settings: API keys, login tokens, options and counters. Secrets (tokens, Trakt client secret,
- * webhook) are encrypted with the Android Keystore (see Crypto). Files with the sync memory are in StateFiles.
+ * App-private settings that are shared by every account: the Trakt keys and login, sync options and the
+ * last-run summary. Secrets (tokens, Trakt client secret, webhook) are encrypted with the Android Keystore
+ * (see Crypto). Everything that belongs to one Simkl account (its API key, login, sync memory) lives in
+ * SimklAccount / AccountFiles.
  */
 object Store {
     val tokenLock = Any()
@@ -18,7 +21,7 @@ object Store {
     private val plainCache = ConcurrentHashMap<String, Pair<String, String>>()
 
     private val SECURE_KEYS = listOf(
-        "trakt_client_secret", "trakt_access", "trakt_refresh", "simkl_access", "simkl_refresh", "discord_webhook"
+        "trakt_client_secret", "trakt_access", "trakt_refresh", "discord_webhook"
     )
 
     fun init(ctx: Context) {
@@ -26,6 +29,8 @@ object Store {
         p = app.getSharedPreferences("sync", Context.MODE_PRIVATE)
         StateFiles.init(app)
         migrateToEncrypted()
+        // Simkl accounts keep their own settings; an older single-account install is moved into account 1 here.
+        SimklAccounts.init(app)
     }
 
     /** Older versions saved secrets as plain text. Encrypt them once. */
@@ -93,10 +98,6 @@ object Store {
     var traktRedirect: String
         get() = gs("trakt_redirect")
         set(v) = ps("trakt_redirect", v)
-    var simklClientId: String
-        get() = gs("simkl_client_id")
-        set(v) = ps("simkl_client_id", v)
-
     // ---- logins ----
     val traktAccess: String get() = gsSecure("trakt_access")
     val traktRefresh: String get() = gsSecure("trakt_refresh")
@@ -106,19 +107,11 @@ object Store {
         get() = gl("trakt_expires")
         set(v) = pl("trakt_expires", v)
 
-    val simklAccess: String get() = gsSecure("simkl_access")
-    val simklRefresh: String get() = gsSecure("simkl_refresh")
-    var simklExpires: Long
-        get() = gl("simkl_expires")
-        set(v) = pl("simkl_expires", v)
-
     /** A login is saved (cheap: no decryption). */
     val traktConnected: Boolean get() = gs("trakt_access").isNotEmpty()
-    val simklConnected: Boolean get() = gs("simkl_access").isNotEmpty()
 
     /** A login is saved but cannot be decrypted (the phone's Keystore key changed): reconnect. */
     val traktUnreadable: Boolean get() = traktConnected && traktAccess.isEmpty()
-    val simklUnreadable: Boolean get() = simklConnected && simklAccess.isEmpty()
 
     /**
      * Saved in ONE synchronous write. Trakt refresh tokens are single-use, so losing the new one
@@ -130,18 +123,8 @@ object Store {
         p.edit().putString("trakt_access", a).putString("trakt_refresh", r).putLong("trakt_expires", expires).commit()
     }
 
-    fun setSimklTokens(access: String, refresh: String, expires: Long) {
-        val a = encryptOrFail(access)
-        val r = if (refresh.isEmpty()) gs("simkl_refresh") else encryptOrFail(refresh)
-        p.edit().putString("simkl_access", a).putString("simkl_refresh", r).putLong("simkl_expires", expires).commit()
-    }
-
     fun clearTrakt() {
         p.edit().remove("trakt_access").remove("trakt_refresh").remove("trakt_expires").commit()
-    }
-
-    fun clearSimkl() {
-        p.edit().remove("simkl_access").remove("simkl_refresh").remove("simkl_expires").commit()
     }
 
     // ---- options ----
@@ -182,12 +165,8 @@ object Store {
             p.edit().putInt("deep_check_days", v).apply()
         }
 
-    // ---- counters and markers ----
-    /** When the full Trakt list was last read (epoch seconds). */
-    var lastFullRead: Long
-        get() = gl("last_full_read")
-        set(v) = pl("last_full_read", v)
-
+    // ---- last run summary (all accounts together) ----
+    /** When the last real sync finished, and what it added in total (every Simkl account added up). */
     var lastSync: String
         get() = gs("last_sync")
         set(v) = ps("last_sync", v)
@@ -198,63 +177,13 @@ object Store {
         get() = gl("last_episodes")
         set(v) = pl("last_episodes", v)
 
-    /** Simkl's own "requests left today" figure from its last answer, and the day it was read (US Eastern). */
-    var simklLeft: Int
-        get() = p.getInt("simkl_left", -1)
-        set(v) {
-            p.edit().putInt("simkl_left", v).putString("simkl_left_day", Usage.today()).apply()
-        }
-    val simklLeftDay: String get() = gs("simkl_left_day")
-
     /** The one-line result of the last real sync, shown on the Sync tab. */
     var lastMessage: String
         get() = gs("last_message")
         set(v) = ps("last_message", v)
-    var syncedCount: Long
-        get() = gl("synced_count")
-        set(v) = pl("synced_count", v)
 
-    /** Which accounts the saved sync memory belongs to; a different account resets the memory. */
+    /** Which Trakt account the saved sync memory belongs to; a different account resets the memory. */
     var traktAccountId: String
         get() = gs("trakt_account")
         set(v) = ps("trakt_account", v)
-    var simklAccountId: String
-        get() = gs("simkl_account")
-        set(v) = ps("simkl_account", v)
-    var simklPlan: String
-        get() = gs("simkl_plan")
-        set(v) = ps("simkl_plan", v)
-
-    /** Trakt's "last watched" marker from the last COMPLETE sync; lets us skip re-reading history. */
-    var traktHistoryStamp: String
-        get() = gs("trakt_history_stamp")
-        set(v) = ps("trakt_history_stamp", v)
-
-    /**
-     * The newest Trakt play (UTC) already handled by a COMPLETE sync. Later syncs ask Trakt only for plays
-     * since this date instead of reading the whole history again. "" = never synced.
-     */
-    var traktCursor: String
-        get() = gs("trakt_cursor")
-        set(v) = ps("trakt_cursor", v)
-    var unmatchedCount: Long
-        get() = gl("unmatched_count")
-        set(v) = pl("unmatched_count", v)
-    var unmatchedTitleCount: Long
-        get() = gl("unmatched_title_count")
-        set(v) = pl("unmatched_title_count", v)
-    var gapCount: Long
-        get() = gl("gap_count")
-        set(v) = pl("gap_count", v)
-
-    /** True once a Verify result has been saved. */
-    var hasVerify: Boolean
-        get() = gb("has_verify", false)
-        set(v) = pb("has_verify", v)
-
-    /** Forget only the cache marker: the next sync re-reads the full Trakt list (already-sent plays are skipped). */
-    fun resetCursor() {
-        traktHistoryStamp = ""
-        traktCursor = ""
-    }
 }

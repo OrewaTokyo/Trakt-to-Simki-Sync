@@ -20,6 +20,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -27,6 +28,7 @@ import com.orewa.traktsimklsync.R
 import com.orewa.traktsimklsync.background.job.AutoSync
 import com.orewa.traktsimklsync.background.service.SyncService
 import com.orewa.traktsimklsync.core.engine.SyncEngine
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.backup.Backup
 import com.orewa.traktsimklsync.data.store.RunLog
 import com.orewa.traktsimklsync.data.store.StateFiles
@@ -114,7 +116,7 @@ class MainActivity : Activity(), Actions {
             window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
         }
 
-        val ready = Store.traktConnected && Store.simklConnected
+        val ready = Store.traktConnected && SimklAccounts.anyConnected()
         tab = if (savedInstanceState != null) savedInstanceState.getInt(STATE_TAB, 0) else (if (ready) TAB_SYNC else TAB_SETTINGS)
 
         syncTab = SyncTab(kit, this)
@@ -299,8 +301,60 @@ class MainActivity : Activity(), Actions {
         if (err != null) toast(err)
     }
 
+    /** The name to show for a login key: "Trakt", or the Simkl account's own name. */
+    private fun nameOf(svc: String): String =
+        if (svc == Auth.TRAKT) "Trakt" else (SimklAccounts.get(svc.removePrefix("simkl:"))?.label ?: "Simkl")
+
     override fun onDisconnect(svc: String) {
-        confirm("Disconnect " + (if (svc == "trakt") "Trakt" else "Simkl") + "?", "Disconnect") { Auth.disconnect(svc) }
+        confirm("Disconnect " + nameOf(svc) + "?", "Disconnect") { Auth.disconnect(svc) }
+    }
+
+    override fun onAddSimklAccount() {
+        saveKeysFromForm()
+        val acc = SimklAccounts.add()
+        toast("Added '" + acc.label + "'. Paste its Client ID, save, then tap Connect.")
+        render()
+    }
+
+    override fun onRenameSimklAccount(accountId: String) {
+        val acc = SimklAccounts.get(accountId) ?: return
+        val input = EditText(this)
+        input.setText(acc.label)
+        input.setSelection(input.text.length)
+        input.setSingleLine(true)
+        AlertDialog.Builder(this)
+            .setTitle("Name of this Simkl account")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val v = input.text.toString().trim()
+                if (v.isEmpty()) {
+                    toast("The name can't be empty.")
+                } else {
+                    saveKeysFromForm()
+                    acc.label = v
+                    render()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    override fun onRemoveSimklAccount(accountId: String) {
+        val acc = SimklAccounts.get(accountId) ?: return
+        if (SyncEngine.running) {
+            toast("Wait for the running sync to finish first.")
+            return
+        }
+        confirm(
+            "Remove '" + acc.label + "'? Its login and sync memory on this phone are deleted. " +
+                "Your Simkl account and its history on Simkl are not touched.",
+            "Remove"
+        ) {
+            saveKeysFromForm()
+            Auth.drop(Auth.simklKey(accountId))
+            SimklAccounts.remove(accountId)
+            render()
+        }
     }
 
     override fun onOpenLink(svc: String, url: String) {
@@ -317,7 +371,9 @@ class MainActivity : Activity(), Actions {
     // -------------------------------------------------------------- sync
 
     override fun confirmSync() {
-        confirm("Send your Trakt history to Simkl now?", "Sync") { startSync(false) }
+        val n = SimklAccounts.usable().size
+        val where = if (n > 1) "all $n connected Simkl accounts" else "Simkl"
+        confirm("Send your Trakt history to $where now?", "Sync") { startSync(false) }
     }
 
     override fun startPreview() = startSync(true)
@@ -349,8 +405,8 @@ class MainActivity : Activity(), Actions {
         val action = i.action
         if (action != ACTION_SYNC_NOW && action != ACTION_PREVIEW) return
         i.action = null
-        if (!Store.traktConnected || !Store.simklConnected) {
-            toast("Connect Trakt and Simkl first.")
+        if (!Store.traktConnected || !SimklAccounts.anyConnected()) {
+            toast("Connect Trakt and a Simkl account first.")
             selectTab(TAB_SETTINGS)
             return
         }
@@ -464,8 +520,22 @@ class MainActivity : Activity(), Actions {
         }
     }
 
+    /** Texts of every account that has one, each under the account's name when there are several. */
+    private fun perAccountText(load: (com.orewa.traktsimklsync.data.accounts.SimklAccount) -> String): String {
+        val all = SimklAccounts.all()
+        val sb = StringBuilder()
+        for (a in all) {
+            val t = load(a)
+            if (t.isEmpty()) continue
+            if (sb.isNotEmpty()) sb.append("\n\n")
+            if (all.size > 1) sb.append("== ").append(a.label).append(" ==\n")
+            sb.append(t)
+        }
+        return sb.toString()
+    }
+
     override fun showVerify() {
-        val body = StateFiles.loadVerify()
+        val body = perAccountText { it.files.loadVerify() }
         if (body.isEmpty()) {
             toast("No verify result yet.")
             return
@@ -480,10 +550,12 @@ class MainActivity : Activity(), Actions {
     }
 
     override fun onFixGaps() {
-        val n = Store.gapCount
+        val n = SimklAccounts.gapTotal()
+        val some = SimklAccounts.all().count { it.gapCount > 0L }
+        val per = if (some > 1) " (in $some Simkl accounts)" else ""
         confirm(
-            "Re-send the $n title(s) Verify found gaps in? This reads your full Trakt history once (about 15 Trakt requests) " +
-                "and sends only those titles to Simkl.",
+            "Re-send the $n title(s) Verify found gaps in$per? This reads your full Trakt history once (about 15 Trakt requests) " +
+                "and sends only those titles to the account that is missing them.",
             "Fix gaps"
         ) {
             saveKeysFromForm()
@@ -502,20 +574,28 @@ class MainActivity : Activity(), Actions {
     }
 
     override fun showUnmatched() {
-        val m = StateFiles.loadUnmatchedTitles()
-        if (m.isEmpty()) {
+        val all = SimklAccounts.all()
+        val sb = StringBuilder()
+        var count = 0
+        var waiting = 0
+        for (a in all) {
+            val m = a.files.loadUnmatchedTitles()
+            if (m.isEmpty()) continue
+            count += m.size
+            waiting += a.files.loadUnmatchedMeta().size
+            if (sb.isNotEmpty()) sb.append("\n")
+            if (all.size > 1) sb.append("== ").append(a.label).append(" ==\n")
+            for (e in m.entries.sortedByDescending { it.value }) {
+                sb.append("\u2022 ").append(e.key).append(" - ").append(e.value).append(" plays\n")
+            }
+        }
+        if (count == 0) {
             toast("No unmatched titles.")
             return
         }
-        val meta = StateFiles.loadUnmatchedMeta()
-        val sb = StringBuilder()
-        for (e in m.entries.sortedByDescending { it.value }) {
-            sb.append("\u2022 ").append(e.key).append(" - ").append(e.value).append(" plays\n")
-        }
         val body = sb.toString().trim()
-        val waiting = meta.size
         AlertDialog.Builder(this)
-            .setTitle("Simkl could not match (" + m.size + ")")
+            .setTitle("Simkl could not match ($count)")
             .setMessage(body + (if (waiting > 0) "\n\n$waiting title(s) are waiting before their next automatic try." else ""))
             .setPositiveButton("Share") { _, _ -> shareText("Unmatched titles", body) }
             .setNeutralButton("Copy") { _, _ -> copyText("Unmatched titles", body) }
@@ -524,25 +604,25 @@ class MainActivity : Activity(), Actions {
     }
 
     override fun onRecheck() {
-        confirm("Next sync will read your full Trakt history again (plays already sent are skipped).", "OK") {
-            Store.resetCursor()
+        confirm("Next sync will read your full Trakt history again (plays already sent are skipped). This applies to every Simkl account.", "OK") {
+            SimklAccounts.resetAllCursors()
             render()
         }
     }
 
     override fun onRetryUnmatched() {
-        confirm("Try the plays Simkl could not match again on the next sync? This re-reads your full Trakt history.", "Retry") {
-            StateFiles.clearUnmatched()
+        confirm("Try the plays Simkl could not match again on the next sync? This re-reads your full Trakt history, for every Simkl account.", "Retry") {
+            SimklAccounts.clearAllUnmatched()
             render()
         }
     }
 
     override fun onReset() {
         confirm(
-            "Forget which plays were already synced? The next sync sends everything again; Simkl skips plays it already has.",
+            "Forget which plays were already synced, for every Simkl account? The next sync sends everything again; Simkl skips plays it already has.",
             "Forget"
         ) {
-            StateFiles.forgetAll()
+            SimklAccounts.forgetAll()
             render()
         }
     }
@@ -639,9 +719,11 @@ class MainActivity : Activity(), Actions {
         }
         val diff = Backup.mismatch(s)
         val warn = if (diff.isEmpty()) "" else "\n\nWarning: this backup is from a different $diff account."
+        val accs = if (s.accountCount > 1) " for " + s.accountCount + " Simkl accounts" else ""
         confirm(
             "Restore the backup from " + s.exportedAt + "?\n" + s.plays + " plays remembered, " + s.unmatched +
-                " unmatched. This replaces the current sync memory (keys and logins are not touched)." + warn,
+                " unmatched" + accs + ". This replaces the current sync memory of the matching accounts (logins are not touched; " +
+                "an account that is not on this phone yet is added and needs to be connected)." + warn,
             "Restore"
         ) {
             Backup.apply(s)
@@ -657,9 +739,11 @@ class MainActivity : Activity(), Actions {
         val running = SyncEngine.running
         val s = ViewState(
             traktOn = Store.traktConnected,
-            simklOn = Store.simklConnected,
+            simklOn = SimklAccounts.anyUsable(),
             traktBroken = Store.traktUnreadable,
-            simklBroken = Store.simklUnreadable,
+            simklBroken = SimklAccounts.anyBroken(),
+            simklTotal = SimklAccounts.all().size,
+            simklConnected = SimklAccounts.connected().size,
             running = running,
             starting = !running && System.currentTimeMillis() < startingUntil,
             kind = SyncEngine.runKind,
@@ -676,6 +760,6 @@ class MainActivity : Activity(), Actions {
         if (tab == TAB_LOG) logTab.render()
         if (tab == TAB_DASHBOARD) dashboardTab.render()
         toolsTab.render(running, s.ready)
-        settingsTab.render(s.traktOn, s.simklOn, s.traktBroken, s.simklBroken)
+        settingsTab.render(s.traktOn, s.traktBroken)
     }
 }

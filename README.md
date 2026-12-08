@@ -1,6 +1,6 @@
 # Trakt-to-Simki-Sync (Android)
 
-Personal Android app: copies your **Trakt watch history to Simkl**, keeping the
+Personal Android app: copies your **Trakt watch history to Simkl** (one or **several Simkl accounts at once**), keeping the
 original date and time of every watch. Open the app, tap **Sync**.
 
 No extra libraries: plain Kotlin + the Android SDK. Android 7.0+.
@@ -29,10 +29,12 @@ core/            the sync logic (no Android screens here)
   model/           Play, WatchedTitle, SyncResult
   batch/           building Simkl requests, reading not_found answers
   retry/           retry forms (RetryShape), the retry steps (RetryLadder), wait times (Cooldown)
-  engine/          SyncEngine (runs one job at a time), SyncRun, VerifyRun
+  engine/          SyncEngine (runs one job at a time), SyncRun, ReadPlan (what to read from Trakt), VerifyRun
 data/            everything the app remembers
-  store/           settings + logins (Store), sync memory files (StateFiles), IdSet, safe file writes,
-                   request counters (Usage), run history (RunLog)
+  accounts/        the Simkl accounts: SimklAccounts (the list), SimklAccount (own key, login, counters),
+                   AccountFiles (own sync memory files)
+  store/           shared settings + Trakt login (Store), IdSet, safe file writes, request counters (Usage),
+                   run history (RunLog), last log (StateFiles)
   security/        Keystore encryption
   backup/          backup / restore file
 net/             everything that talks to the internet
@@ -78,11 +80,31 @@ A debug-signed and a release-signed build can't update each other - uninstall fi
      enter one, put the same value in the app's *Trakt redirect URI* box; it is only used to renew the login.
 2. **Simkl app** - https://simkl.com/settings/developer/
    - OAuth 2.0 (AUTH V2) type. Copy the *Client ID*.
-3. In the app, paste the Trakt and Simkl Client IDs and tap **Save keys**.
-4. Tap **Connect Trakt** and **Connect Simkl**. Each shows a code: tap **Open link**,
-   sign in, approve, come back. You only do this once.
+   - **One app per Simkl account**: each Simkl account uses its own Client ID (API key).
+3. In the app, paste the Trakt Client ID (Settings > Trakt > API keys) and tap **Save keys**. Under **Simkl accounts** tap
+   **Add Simkl account**, paste that account's Client ID (it is saved when you tap Connect). Repeat for every account.
+4. Tap **Connect** on Trakt and on each Simkl account. Each shows a code: tap **Open link**,
+   sign in (with the right Simkl user for that card), approve, come back. You only do this once.
 5. Leave **Preview only** ticked and tap the button first. It lists what would be sent
    and changes nothing. Untick it and tap **Sync now** when it looks right.
+
+## Several Simkl accounts
+
+Add as many Simkl accounts as you like (Settings > Simkl accounts). One **Sync** reads Trakt **once** and sends what is
+new to **every connected account**, one after another.
+
+- Every account has its **own Client ID, login, plan and daily allowance** (the Dashboard adds the allowances up).
+- Every account has its **own sync memory** (plays sent, unmatched titles, how far Trakt was read). An account you add
+  later, or one that failed last time, catches up by itself; the others are not touched. The first sync of a new account
+  reads your full Trakt history once, for all accounts; later syncs only read from the oldest account's marker.
+- If one account fails (login expired, daily limit...) the others are still synced, and the failure is shown separately in
+  the log, the Sync tab, the notification and the Discord report (one line per account).
+- Auto-sync updates every account that already finished its first sync; a new account waits for its first manual sync.
+- Tools (Verify, Fix gaps, unmatched titles, re-read, forget, retry) work on every account; results are listed per account.
+- The same Simkl user added twice is detected (Doctor and a note when connecting): it would only get every play twice.
+- Backups hold one block per account; an older single-account backup is restored into the first account.
+- **Updating from the single-account version:** your Client ID, login and sync memory are moved into the first account
+  (named *Simkl 1*) the first time the new version starts. Nothing needs to be entered or synced again.
 
 ## Read-only on Trakt
 
@@ -130,7 +152,7 @@ in your Trakt account's connected apps.
 - **Unmatched titles** list (Tools) with Copy / Share, and **Copy log / Share log** buttons under the log.
   The log of the last sync is kept, so it is still there after Android closes the app.
 - **Encrypted storage.** Login tokens, the Trakt client secret and the webhook URL are encrypted with the Android Keystore.
-- **Account-switch safety.** If you connect a different Trakt or Simkl account, the sync memory is reset automatically.
+- **Account-switch safety.** If you connect a different Trakt account, every account's sync memory is reset; a different Simkl user on one card resets only that account.
 
 - **Unmatched-title retry.** When Simkl lists a title in `not_found`, the app re-sends just that title in other forms the
   Simkl docs describe, one step at a time, and stops at the first one that works: (1) every episode also carries Trakt's
