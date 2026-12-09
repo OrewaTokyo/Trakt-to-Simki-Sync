@@ -3,7 +3,9 @@ package com.orewa.traktsimklsync.ui.tabs
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
+import com.orewa.traktsimklsync.data.export.LetterboxdExport
 import com.orewa.traktsimklsync.report.doctor.Check
 import com.orewa.traktsimklsync.ui.Actions
 import com.orewa.traktsimklsync.ui.kit.Kind
@@ -24,6 +26,10 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
     private val resetBtn: Button
     private val backupBtn: Button
     private val restoreBtn: Button
+    private val letterboxdBtn: Button
+    private val letterboxdSaveBtn: Button
+    private val letterboxdInfo: TextView
+    private var letterboxdInfoText = "-"
 
     init {
         val (sv, body) = kit.page()
@@ -64,6 +70,24 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
         unmatched.addView(kit.rowOf(unmatchedBtn, retryBtn))
         body.addView(unmatched, kit.lp(0, 12))
 
+        body.addView(kit.sectionLabel("Export"))
+        val lb = kit.card()
+        lb.addView(kit.cardTitle("Letterboxd import file"))
+        lb.addView(
+            kit.cardText(
+                "Makes a CSV from your Trakt history that you upload at letterboxd.com/import: every film you watched, with the day you watched it " +
+                    "(in this phone's time zone) and a rewatch flag. Letterboxd only keeps the date, not the time of day, and only has films, so " +
+                    "episodes are left out. Reads Trakt only; nothing is changed on Trakt, Simkl or Letterboxd."
+            )
+        )
+        letterboxdInfo = kit.text("", 13f, kit.pal.muted, false)
+        letterboxdInfo.setPadding(0, 0, 0, kit.dp(8))
+        lb.addView(letterboxdInfo)
+        letterboxdBtn = kit.btn("Create file", Kind.PRIMARY) { act.createLetterboxd() }
+        letterboxdSaveBtn = kit.btn("Save file", Kind.TONAL) { act.saveLetterboxd() }
+        lb.addView(kit.rowOf(letterboxdBtn, letterboxdSaveBtn))
+        body.addView(lb, kit.lp(0, 12))
+
         body.addView(kit.sectionLabel("Memory"))
         val memory = kit.card()
         memory.addView(kit.cardTitle("Sync memory"))
@@ -97,7 +121,7 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
         body.addView(diag, kit.lp(0, 0))
     }
 
-    fun render(running: Boolean, ready: Boolean) {
+    fun render(running: Boolean, ready: Boolean, traktOn: Boolean) {
         kit.enable(doctorBtn, !running)
         val gaps = SimklAccounts.gapTotal()
         fixGapsBtn.text = if (gaps > 0L) "Fix gaps (" + gaps + ")" else "Fix gaps"
@@ -110,6 +134,13 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
         kit.enable(resetBtn, !running)
         kit.enable(backupBtn, !running)
         kit.enable(restoreBtn, !running)
+        kit.enable(letterboxdBtn, !running && traktOn)
+        kit.enable(letterboxdSaveBtn, !running && LetterboxdExport.exists())
+        val info = if (LetterboxdExport.exists()) "Ready to save: " + LetterboxdExport.summary().split("\n")[0] else "No file made yet."
+        if (info != letterboxdInfoText) {
+            letterboxdInfoText = info
+            letterboxdInfo.text = info
+        }
     }
 
     fun setDoctorEnabled(on: Boolean) = kit.enable(doctorBtn, on)

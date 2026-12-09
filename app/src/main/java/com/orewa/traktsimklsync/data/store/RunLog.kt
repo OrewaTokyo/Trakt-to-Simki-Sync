@@ -10,7 +10,7 @@ import java.util.Locale
 class RunRecord(
     /** When it finished (epoch milliseconds). */
     val at: Long,
-    /** "sync", "preview", "verify" or "repair". */
+    /** "sync", "preview", "verify", "repair" or "letterboxd". */
     val kind: String,
     /** "Manual", "Auto-sync", "Preview", "Verify" or "Repair". */
     val source: String,

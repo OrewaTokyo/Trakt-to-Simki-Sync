@@ -154,6 +154,8 @@ class SyncTab(private val kit: UiKit, private val act: Actions) {
             "Verifying..."
         } else if (s.running && s.kind == "repair") {
             "Repairing..."
+        } else if (s.running && s.kind == "letterboxd") {
+            "Making Letterboxd file..."
         } else if (s.running && s.kind == "preview") {
             "Previewing..."
         } else if (s.running) {

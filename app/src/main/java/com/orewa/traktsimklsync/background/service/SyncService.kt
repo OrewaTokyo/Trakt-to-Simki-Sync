@@ -28,7 +28,7 @@ class SyncService : Service() {
         const val EXTRA_SOURCE = "source"
         private const val NOTIF_ID = 41
 
-        /** [mode] is "sync" or "repair". [source] is the label shown in the Discord report. */
+        /** [mode] is "sync", "repair" or "letterboxd". [source] is the label shown in the Discord report. */
         fun start(ctx: Context, preview: Boolean, mode: String = "sync", source: String = "Manual") {
             val i = Intent(ctx, SyncService::class.java)
             i.action = ACTION_START
@@ -45,6 +45,7 @@ class SyncService : Service() {
 
     private var wake: PowerManager.WakeLock? = null
     private var lastNotifyMs = 0L
+    private var runMode = "sync"
     private var previewRun = false
 
     /** This service instance is running a job right now. */
@@ -90,8 +91,11 @@ class SyncService : Service() {
         SyncEngine.addListener(listener)
         SyncWidget.refreshAll(this)
         owning = true
+        runMode = mode
         val started = if (mode == "repair") {
             SyncEngine.startRepair { r -> finish(r) }
+        } else if (mode == "letterboxd") {
+            SyncEngine.startLetterboxd { r -> finish(r) }
         } else {
             SyncEngine.start(previewRun, source) { r -> finish(r) }
         }
@@ -128,10 +132,11 @@ class SyncService : Service() {
         owning = false
         cleanup()
         if (!previewRun) {
+            val what = if (runMode == "letterboxd") "Letterboxd file" else "Sync"
             if (r.ok) {
-                Notifier.result(this, "Sync finished", r.message)
+                Notifier.result(this, if (runMode == "letterboxd") "Letterboxd file ready" else "Sync finished", r.message)
             } else if (!r.stopped) {
-                Notifier.result(this, "Sync did not finish", r.message, problem = true)
+                Notifier.result(this, if (runMode == "letterboxd") "$what failed" else "Sync did not finish", r.message, problem = true)
             }
         }
     }

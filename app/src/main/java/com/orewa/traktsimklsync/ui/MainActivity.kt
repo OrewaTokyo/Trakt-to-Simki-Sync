@@ -30,6 +30,7 @@ import com.orewa.traktsimklsync.background.service.SyncService
 import com.orewa.traktsimklsync.core.engine.SyncEngine
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.backup.Backup
+import com.orewa.traktsimklsync.data.export.LetterboxdExport
 import com.orewa.traktsimklsync.data.store.RunLog
 import com.orewa.traktsimklsync.data.store.StateFiles
 import com.orewa.traktsimklsync.data.store.Store
@@ -62,6 +63,7 @@ class MainActivity : Activity(), Actions {
         private const val REQ_RESTORE = 202
         private const val REQ_DIAG = 203
         private const val REQ_CSV = 204
+        private const val REQ_LETTERBOXD = 205
         const val ACTION_SYNC_NOW = "com.orewa.traktsimklsync.SYNC_NOW"
         const val ACTION_PREVIEW = "com.orewa.traktsimklsync.PREVIEW"
         private const val STATE_TAB = "tab"
@@ -84,6 +86,9 @@ class MainActivity : Activity(), Actions {
 
     private var tab = 0
     private var startingUntil = 0L
+
+    /** A Letterboxd file was asked for and the dialog that offers to save it has not been shown yet. */
+    private var pendingLetterboxd = false
     private var renderPending = false
 
     /** Redraws at most every 250 ms, so a busy sync log does not make the screen lag. */
@@ -635,6 +640,64 @@ class MainActivity : Activity(), Actions {
 
     override fun pickRestore() = pickOpen(REQ_RESTORE)
 
+    override fun createLetterboxd() {
+        if (!Store.traktConnected) {
+            toast("Connect Trakt first.")
+            return
+        }
+        val zone = java.util.TimeZone.getDefault().id
+        confirm(
+            "Read your full Trakt history (about 15 read-only Trakt requests) and make a file for Letterboxd?\n\n" +
+                "Each film gets the day you watched it in this phone's time zone ($zone). Letterboxd only keeps the date, not the time of day. " +
+                "TV episodes are left out because Letterboxd only has films.",
+            "Create file"
+        ) {
+            saveKeysFromForm()
+            askNotifications()
+            pendingLetterboxd = true
+            startingUntil = System.currentTimeMillis() + 4000L
+            try {
+                SyncService.start(this, false, "letterboxd", "Letterboxd")
+            } catch (e: Exception) {
+                toast("Could not start the background service; working inside the app instead.")
+                SyncEngine.startLetterboxd()
+            }
+            ui.postDelayed({ render() }, 4200L)
+            selectTab(TAB_LOG)
+            render()
+        }
+    }
+
+    override fun saveLetterboxd() {
+        if (!LetterboxdExport.exists()) {
+            toast("Create the file first.")
+            return
+        }
+        pickSave(LetterboxdExport.fileName(stampName(false)), LetterboxdExport.mime(), REQ_LETTERBOXD)
+    }
+
+    /** After the file was made: say what is in it and how to import it, and offer to save it. */
+    private fun checkLetterboxdDone(running: Boolean) {
+        if (!pendingLetterboxd || running || System.currentTimeMillis() < startingUntil) return
+        pendingLetterboxd = false
+        if (SyncEngine.runKind != "letterboxd" || !LetterboxdExport.exists()) return
+        val steps = if (LetterboxdExport.isZip()) {
+            "Save it, unzip it, then upload each file at letterboxd.com/import one after another."
+        } else {
+            "Save it, then upload it at letterboxd.com/import."
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Letterboxd file ready")
+            .setMessage(
+                LetterboxdExport.summary() + "\n\n" + steps +
+                    " Check the importer's summary before you confirm: there is no undo there, and a film already in your diary on a different date " +
+                    "is added as a new entry."
+            )
+            .setPositiveButton("Save file") { _, _ -> saveLetterboxd() }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
     override fun shareDiagSummary() {
         Thread {
             val t = Diag.reportText()
@@ -673,6 +736,8 @@ class MainActivity : Activity(), Actions {
             writeTo(uri, "Backup saved.") { Backup.export().toByteArray(Charsets.UTF_8) }
         } else if (requestCode == REQ_CSV) {
             writeTo(uri, "History saved.") { RunLog.toCsv(RunLog.load()).toByteArray(Charsets.UTF_8) }
+        } else if (requestCode == REQ_LETTERBOXD) {
+            writeTo(uri, "Letterboxd file saved. Upload it at letterboxd.com/import.") { LetterboxdExport.bytes() }
         } else if (requestCode == REQ_DIAG) {
             writeTo(uri, "Diagnostics file saved.") { Diag.buildZip() }
         } else if (requestCode == REQ_RESTORE) {
@@ -737,6 +802,7 @@ class MainActivity : Activity(), Actions {
 
     override fun render() {
         val running = SyncEngine.running
+        checkLetterboxdDone(running)
         val s = ViewState(
             traktOn = Store.traktConnected,
             simklOn = SimklAccounts.anyUsable(),
@@ -759,7 +825,7 @@ class MainActivity : Activity(), Actions {
         syncTab.render(s)
         if (tab == TAB_LOG) logTab.render()
         if (tab == TAB_DASHBOARD) dashboardTab.render()
-        toolsTab.render(running, s.ready)
+        toolsTab.render(running, s.ready, s.traktOn && !s.traktBroken)
         settingsTab.render(s.traktOn, s.traktBroken)
     }
 }

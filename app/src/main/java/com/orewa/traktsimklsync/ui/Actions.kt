@@ -33,6 +33,11 @@ interface Actions {
     fun onRetryUnmatched()
     fun onRecheck()
     fun onReset()
+    /** Reads Trakt and makes a file for Letterboxd's importer (films, watched dates). */
+    fun createLetterboxd()
+
+    /** Lets you choose where to save the last Letterboxd file. */
+    fun saveLetterboxd()
     fun pickBackup()
     fun pickRestore()
     fun pickDiag()

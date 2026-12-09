@@ -39,7 +39,7 @@ object SyncEngine {
     @Volatile
     private var cancelRequested: Boolean = false
 
-    /** "sync", "preview", "verify" or "repair" while something is running. */
+    /** "sync", "preview", "verify", "repair" or "letterboxd" while something is running. */
     @Volatile
     var runKind: String = ""
         private set
@@ -151,6 +151,9 @@ object SyncEngine {
     /** Re-sends the titles Verify found gaps in, for each account that has some (reads the full Trakt history once). */
     fun startRepair(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("repair", "Repair", onDone)
 
+    /** Makes the Letterboxd import file from the Trakt history. Reads Trakt only; Simkl is not used. */
+    fun startLetterboxd(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("letterboxd", "Letterboxd", onDone)
+
     private fun launch(kind: String, source: String, onDone: ((SyncResult) -> Unit)?): Boolean {
         synchronized(lock) {
             if (running) return false
@@ -170,6 +173,7 @@ object SyncEngine {
                 try {
                     result = when (kind) {
                         "verify" -> VerifyRun.run()
+                        "letterboxd" -> LetterboxdRun.run()
                         "preview" -> SyncRun.run(true, false)
                         "repair" -> SyncRun.run(false, true)
                         else -> SyncRun.run(false, false, auto = source == "Auto-sync")

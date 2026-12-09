@@ -29,7 +29,8 @@ core/            the sync logic (no Android screens here)
   model/           Play, WatchedTitle, SyncResult
   batch/           building Simkl requests, reading not_found answers
   retry/           retry forms (RetryShape), the retry steps (RetryLadder), wait times (Cooldown)
-  engine/          SyncEngine (runs one job at a time), SyncRun, ReadPlan (what to read from Trakt), VerifyRun
+  engine/          SyncEngine (runs one job at a time), SyncRun, ReadPlan (what to read from Trakt), VerifyRun, LetterboxdRun
+  letterboxd/      LetterboxdCsv: Trakt movie plays -> Letterboxd import file
 data/            everything the app remembers
   accounts/        the Simkl accounts: SimklAccounts (the list), SimklAccount (own key, login, counters),
                    AccountFiles (own sync memory files)
@@ -37,6 +38,7 @@ data/            everything the app remembers
                    run history (RunLog), last log (StateFiles)
   security/        Keystore encryption
   backup/          backup / restore file
+  export/          the last Letterboxd import file, kept until you save it
 net/             everything that talks to the internet
   http/            Net, Guard (read-only rule), Cancel (instant Stop), errors
   trakt/           Trakt client and the streaming reader for Verify
@@ -105,6 +107,22 @@ new to **every connected account**, one after another.
 - Backups hold one block per account; an older single-account backup is restored into the first account.
 - **Updating from the single-account version:** your Client ID, login and sync memory are moved into the first account
   (named *Simkl 1*) the first time the new version starts. Nothing needs to be entered or synced again.
+
+## Letterboxd import file
+
+Letterboxd has no public API for personal projects, but it accepts a CSV at letterboxd.com/import. **Tools > Export > Create file**
+reads your full Trakt history (read-only) and writes that CSV; **Save file** puts it wherever you choose. Then upload it at
+letterboxd.com/import (Chrome works best) and check the importer's summary before confirming.
+
+Rules taken from Letterboxd's import page (https://letterboxd.com/about/importing-data/):
+
+- **Date only.** `WatchedDate` is `YYYY-MM-DD`; Letterboxd cannot store the time of day. The day is worked out in the phone's
+  time zone (Trakt stores UTC), so a late-night film lands on the day you watched it.
+- **Films only.** Episodes are left out.
+- Films are matched by TMDB / IMDb id (exact); title and year are only a fallback.
+- The same film on the same day is one diary entry; any later day of the same film is flagged `Rewatch`.
+- Max 1 MB per file: a very large history is split into several complete files in one .zip.
+- There is **no undo** on Letterboxd's side, and a film already in your diary on a *different* date is added as a new entry.
 
 ## Read-only on Trakt
 

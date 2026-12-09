@@ -285,6 +285,7 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         "verify" -> "Verify"
         "repair" -> "Repair"
         "preview" -> "Preview"
+        "letterboxd" -> "Letterboxd file"
         else -> if (r.source == "Auto-sync") "Auto-sync" else "Sync"
     }
 
@@ -292,7 +293,7 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         if (!r.ok && r.stopped) return "Stopped"
         if (!r.ok) return "Failed"
         return when (r.kind) {
-            "verify", "preview" -> r.message
+            "verify", "preview", "letterboxd" -> r.message
             else -> if (r.movies + r.episodes == 0) "Nothing new" else "+" + r.movies + " movies, +" + r.episodes + " eps"
         }
     }

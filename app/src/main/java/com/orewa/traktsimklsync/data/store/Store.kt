@@ -31,6 +31,7 @@ object Store {
         migrateToEncrypted()
         // Simkl accounts keep their own settings; an older single-account install is moved into account 1 here.
         SimklAccounts.init(app)
+        com.orewa.traktsimklsync.data.export.LetterboxdExport.init(app)
     }
 
     /** Older versions saved secrets as plain text. Encrypt them once. */
