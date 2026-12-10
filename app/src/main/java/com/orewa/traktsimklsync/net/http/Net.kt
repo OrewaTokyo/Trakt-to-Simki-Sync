@@ -1,6 +1,7 @@
 package com.orewa.traktsimklsync.net.http
 
 import com.orewa.traktsimklsync.report.diag.Diag
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -110,6 +111,76 @@ object Net {
             }
         }
         throw SyncError("Request failed")
+    }
+
+    /**
+     * POST whose body is [head] + the content of [file] + [tail], streamed from disk so a big backup file is never held
+     * in memory. Used for the Google Drive upload. Retries 429 and 5xx a few times; never throws on an HTTP status.
+     */
+    fun postFile(url: String, headers: Map<String, String>, contentType: String, head: ByteArray, file: File, tail: ByteArray): Resp {
+        Guard.check("POST", url)
+        val total = head.size.toLong() + file.length() + tail.size.toLong()
+        for (attempt in 0..3) {
+            Cancel.check()
+            val t0 = System.nanoTime()
+            val conn = URL(url).openConnection() as HttpURLConnection
+            Cancel.register(conn)
+            try {
+                conn.requestMethod = "POST"
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = 30000
+                conn.readTimeout = 120000
+                conn.setRequestProperty("User-Agent", USER_AGENT)
+                conn.setRequestProperty("Accept", "application/json")
+                for ((k, v) in headers) conn.setRequestProperty(k, v)
+                conn.setRequestProperty("Content-Type", contentType)
+                conn.doOutput = true
+                conn.setFixedLengthStreamingMode(total)
+                conn.outputStream.use { out ->
+                    out.write(head)
+                    file.inputStream().use { input ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            Cancel.check()
+                        }
+                    }
+                    out.write(tail)
+                }
+                val status = conn.responseCode
+                val stream = if (status >= 400) conn.errorStream else conn.inputStream
+                val text = if (stream == null) "" else stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val hdrs = HashMap<String, String>()
+                for ((k, v) in conn.headerFields) {
+                    if (k != null && v != null && v.isNotEmpty()) {
+                        hdrs[k.lowercase()] = v[0]
+                    }
+                }
+                Diag.http("POST", url, status, (System.nanoTime() - t0) / 1000000L, text.length, attempt, "")
+                val retryable = status == 429 || status == 500 || status == 502 || status == 503 || status == 504
+                if (retryable && attempt < 3) {
+                    val wait = hdrs["retry-after"]?.toDoubleOrNull() ?: Math.pow(2.0, (attempt + 1).toDouble())
+                    if (wait > 90.0) return Resp(status, text, hdrs)
+                    Cancel.sleep((wait * 1000).toLong())
+                    continue
+                }
+                return Resp(status, text, hdrs)
+            } catch (e: IOException) {
+                if (Cancel.stopping()) throw StopRequested()
+                Diag.http("POST", url, -1, (System.nanoTime() - t0) / 1000000L, 0, attempt, e.javaClass.simpleName)
+                if (attempt < 2 && e !is java.net.UnknownHostException) {
+                    Cancel.sleep(1000L * (1 shl attempt))
+                    continue
+                }
+                throw networkError(e, url)
+            } finally {
+                Cancel.unregister(conn)
+                conn.disconnect()
+            }
+        }
+        throw SyncError("Upload failed")
     }
 
     /**

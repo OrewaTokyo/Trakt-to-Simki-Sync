@@ -148,7 +148,9 @@ class SyncTab(private val kit: UiKit, private val act: Actions) {
 
         val ready = s.ready
         val lastSync = Store.lastSync
-        heroTitle.text = if (!ready) {
+        heroTitle.text = if (s.running && s.kind == "cloudbackup") {
+            "Backing up to Google Drive..."
+        } else if (!ready) {
             if (s.traktBroken || s.simklBroken) "Reconnect needed" else "Connect your accounts"
         } else if (s.running && s.kind == "verify") {
             "Verifying..."
@@ -167,7 +169,9 @@ class SyncTab(private val kit: UiKit, private val act: Actions) {
         } else {
             "Ready to sync"
         }
-        heroSub.text = if (!ready) {
+        heroSub.text = if (s.running && s.kind == "cloudbackup") {
+            if (s.total > 0) "File " + s.done + " of " + s.total else "Working..."
+        } else if (!ready) {
             "Open Settings to connect Trakt and Simkl."
         } else if (s.running) {
             if (s.total > 0) "Batch " + s.done + " of " + s.total else "Working..."

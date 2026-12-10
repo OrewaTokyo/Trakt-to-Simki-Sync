@@ -49,12 +49,19 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
     val view: ScrollView
 
     val trakt: AccountViews
+    val google: AccountViews
     private val keysToggle: TextView
     private val keysBody: LinearLayout
     private val etTraktId: EditText
     private val etTraktSecret: EditText
     private val etTraktRedirect: EditText
     private val etDiscord: EditText
+    private val etGoogleId: EditText
+    private val etGoogleSecret: EditText
+    private val etAniUser: EditText
+    private val etAniToken: EditText
+    private val etMalUser: EditText
+    private val etMalId: EditText
     private val simklList: LinearLayout
     private val cards = LinkedHashMap<String, SimklCard>()
     private var cardsSignature = "-"
@@ -64,6 +71,14 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
     private var snapTraktId = ""
     private var snapTraktSecret = ""
     private var snapTraktRedirect = ""
+
+    // The same for the Cloud backup boxes.
+    private var snapGoogleId = ""
+    private var snapGoogleSecret = ""
+    private var snapAniUser = ""
+    private var snapAniToken = ""
+    private var snapMalUser = ""
+    private var snapMalId = ""
 
     private fun accountBlock(svc: String, title: String): AccountViews {
         val pal = kit.pal
@@ -215,6 +230,55 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         )
         body.addView(options, kit.lp(0, 12))
 
+        // ---- cloud backup ----
+        body.addView(kit.sectionLabel("Cloud backup"))
+        body.addView(
+            kit.text(
+                "Saves your AniList, MyAnimeList and Trakt data as JSON files in your own Google Drive (Tools > Cloud backup). " +
+                    "Drive is reached with its own Google Cloud keys (type: TVs and Limited Input devices, Drive API on); the app can " +
+                    "only see the folder it creates. The steps are in the README.",
+                13f, pal.muted, false
+            ),
+            kit.lp(0, 10)
+        )
+        val driveCard = kit.card()
+        google = accountBlock(Auth.GOOGLE, "Google Drive")
+        driveCard.addView(head(google, kit.text("Google Drive", 16f, pal.fg, true)))
+        driveCard.addView(google.box, kit.lp(10, 0))
+        etGoogleId = kit.edit("Google Client ID", false, 7010)
+        etGoogleSecret = kit.edit("Google Client secret", true, 7011)
+        driveCard.addView(etGoogleId, kit.lp(10, 0))
+        driveCard.addView(etGoogleSecret)
+        body.addView(driveCard, kit.lp(0, 10))
+
+        val sources = kit.card()
+        sources.addView(kit.cardTitle("What to back up"))
+        sources.addView(kit.cardText("A service you leave empty is skipped."))
+        sources.addView(
+            kit.switchRow(
+                "Trakt",
+                "Watched lists, ratings, watchlist, collection, favorites, full history and custom lists. Read-only; uses your Trakt login.",
+                Store.backupTrakt
+            ) { Store.backupTrakt = it }
+        )
+        kit.addDivider(sources, 4, 8)
+        etAniUser = kit.edit("AniList username", false, 7012)
+        etAniToken = kit.edit("AniList access token (optional: adds private entries)", true, 7013)
+        etMalUser = kit.edit("MyAnimeList username (the list must be public)", false, 7014)
+        etMalId = kit.edit("MyAnimeList Client ID", false, 7015)
+        sources.addView(etAniUser)
+        sources.addView(etAniToken)
+        sources.addView(etMalUser)
+        sources.addView(etMalId)
+        sources.addView(
+            kit.btn("Save backup keys", Kind.PRIMARY) {
+                act.saveKeysFromForm()
+                kit.toast("Saved.")
+            },
+            kit.lp(10, 0)
+        )
+        body.addView(sources, kit.lp(0, 12))
+
         // ---- discord ----
         body.addView(kit.sectionLabel("Discord report"))
         val discord = kit.card()
@@ -246,7 +310,7 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         about.addView(
             kit.cardText(
                 "Trakt is read-only: the app only reads your history and never changes your Trakt account. " +
-                    "Logins, keys and the webhook are encrypted on this phone. " +
+                    "Logins, keys and the webhook are encrypted on this phone. Cloud backup only reads AniList, MyAnimeList and Trakt, and only adds new folders to your own Google Drive. " +
                     "Simkl limits: 1 write per second; free accounts get 500 requests a day (each account has its own allowance)."
             )
         )
@@ -308,6 +372,18 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         etTraktId.setText(snapTraktId)
         etTraktSecret.setText(snapTraktSecret)
         etTraktRedirect.setText(snapTraktRedirect)
+        snapGoogleId = Store.googleClientId
+        snapGoogleSecret = Store.googleClientSecret
+        snapAniUser = Store.anilistUser
+        snapAniToken = Store.anilistToken
+        snapMalUser = Store.malUser
+        snapMalId = Store.malClientId
+        etGoogleId.setText(snapGoogleId)
+        etGoogleSecret.setText(snapGoogleSecret)
+        etAniUser.setText(snapAniUser)
+        etAniToken.setText(snapAniToken)
+        etMalUser.setText(snapMalUser)
+        etMalId.setText(snapMalId)
         // The Simkl boxes are rebuilt from the saved Client IDs (anything typed but not saved is dropped).
         cards.clear()
         rebuildCards()
@@ -338,6 +414,40 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
             Store.traktRedirect = tRedirect
             snapTraktRedirect = tRedirect
         }
+        val gId = etGoogleId.text.toString().trim()
+        val gSecret = etGoogleSecret.text.toString().trim()
+        val aUser = etAniUser.text.toString().trim()
+        val aToken = etAniToken.text.toString().trim()
+        val mUser = etMalUser.text.toString().trim()
+        val mId = etMalId.text.toString().trim()
+        if (gId != snapGoogleId) {
+            if (snapGoogleId.isNotEmpty() && Store.googleConnected) {
+                Store.clearGoogle()
+                notes.add("The Google Client ID changed, so Google Drive was signed out. Connect it again.")
+            }
+            Store.googleClientId = gId
+            snapGoogleId = gId
+        }
+        if (gSecret != snapGoogleSecret) {
+            Store.googleClientSecret = gSecret
+            snapGoogleSecret = gSecret
+        }
+        if (aUser != snapAniUser) {
+            Store.anilistUser = aUser
+            snapAniUser = aUser
+        }
+        if (aToken != snapAniToken) {
+            Store.anilistToken = aToken
+            snapAniToken = aToken
+        }
+        if (mUser != snapMalUser) {
+            Store.malUser = mUser
+            snapMalUser = mUser
+        }
+        if (mId != snapMalId) {
+            Store.malClientId = mId
+            snapMalId = mId
+        }
         for ((id, c) in cards) {
             val acc: SimklAccount = SimklAccounts.get(id) ?: continue
             val sId = c.etClientId.text.toString().trim()
@@ -358,6 +468,7 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
     fun render(traktOn: Boolean, traktBroken: Boolean) {
         if (signature() != cardsSignature) rebuildCards()
         renderAccount(trakt, traktOn, traktBroken, Store.traktAccountId)
+        renderAccount(google, Store.googleConnected, Store.googleUnreadable, "")
         for ((id, c) in cards) {
             val acc = SimklAccounts.get(id) ?: continue
             val who = if (acc.plan.isEmpty()) "" else acc.plan + " plan"

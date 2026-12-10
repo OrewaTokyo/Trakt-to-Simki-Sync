@@ -27,6 +27,7 @@ import android.widget.TextView
 import com.orewa.traktsimklsync.R
 import com.orewa.traktsimklsync.background.job.AutoSync
 import com.orewa.traktsimklsync.background.service.SyncService
+import com.orewa.traktsimklsync.core.cloudbackup.BackupPlan
 import com.orewa.traktsimklsync.core.engine.SyncEngine
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.backup.Backup
@@ -308,7 +309,13 @@ class MainActivity : Activity(), Actions {
 
     /** The name to show for a login key: "Trakt", or the Simkl account's own name. */
     private fun nameOf(svc: String): String =
-        if (svc == Auth.TRAKT) "Trakt" else (SimklAccounts.get(svc.removePrefix("simkl:"))?.label ?: "Simkl")
+        if (svc == Auth.TRAKT) {
+            "Trakt"
+        } else if (svc == Auth.GOOGLE) {
+            "Google Drive"
+        } else {
+            SimklAccounts.get(svc.removePrefix("simkl:"))?.label ?: "Simkl"
+        }
 
     override fun onDisconnect(svc: String) {
         confirm("Disconnect " + nameOf(svc) + "?", "Disconnect") { Auth.disconnect(svc) }
@@ -661,6 +668,35 @@ class MainActivity : Activity(), Actions {
             } catch (e: Exception) {
                 toast("Could not start the background service; working inside the app instead.")
                 SyncEngine.startLetterboxd()
+            }
+            ui.postDelayed({ render() }, 4200L)
+            selectTab(TAB_LOG)
+            render()
+        }
+    }
+
+    override fun onCloudBackup() {
+        saveKeysFromForm()
+        val why = BackupPlan.problem()
+        if (why != null) {
+            toast(why)
+            selectTab(TAB_SETTINGS)
+            return
+        }
+        val names = BackupPlan.services().joinToString(", ")
+        confirm(
+            "Back up $names to your Google Drive now?\n\n" +
+                "Each service is only read (nothing is changed on it) and saved as JSON files in a new folder: " +
+                BackupPlan.ROOT_FOLDER + " / date. A big history can take a few minutes; you can leave the app, and Stop is on the Sync tab.",
+            "Back up"
+        ) {
+            askNotifications()
+            startingUntil = System.currentTimeMillis() + 4000L
+            try {
+                SyncService.start(this, false, "cloudbackup", "Cloud backup")
+            } catch (e: Exception) {
+                toast("Could not start the background service; backing up inside the app instead.")
+                SyncEngine.startCloudBackup()
             }
             ui.postDelayed({ render() }, 4200L)
             selectTab(TAB_LOG)

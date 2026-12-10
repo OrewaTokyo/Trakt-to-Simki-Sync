@@ -1,6 +1,7 @@
 package com.orewa.traktsimklsync.core.engine
 
 import com.orewa.traktsimklsync.core.model.SyncResult
+import com.orewa.traktsimklsync.core.util.nowStamp
 import com.orewa.traktsimklsync.data.store.RunLog
 import com.orewa.traktsimklsync.data.store.RunRecord
 import com.orewa.traktsimklsync.data.store.StateFiles
@@ -39,7 +40,7 @@ object SyncEngine {
     @Volatile
     private var cancelRequested: Boolean = false
 
-    /** "sync", "preview", "verify", "repair" or "letterboxd" while something is running. */
+    /** "sync", "preview", "verify", "repair", "letterboxd" or "cloudbackup" while something is running. */
     @Volatile
     var runKind: String = ""
         private set
@@ -127,6 +128,17 @@ object SyncEngine {
         }
     }
 
+    private fun reportBackup(r: SyncResult) {
+        try {
+            if (!Discord.configured()) return
+            val text = if (r.detail.isEmpty()) r.message else r.message + "\n\n" + r.detail
+            val err = Discord.post(Discord.textEmbed("Cloud backup", text, r.ok))
+            if (err == null) log("Discord report sent.") else log("Discord report failed: $err")
+        } catch (e: Exception) {
+            log("Discord report failed: " + (e.message ?: e.toString()))
+        }
+    }
+
     private fun reportVerify(r: SyncResult) {
         try {
             if (!Discord.configured() || r.detail.isEmpty()) return
@@ -154,6 +166,9 @@ object SyncEngine {
     /** Makes the Letterboxd import file from the Trakt history. Reads Trakt only; Simkl is not used. */
     fun startLetterboxd(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("letterboxd", "Letterboxd", onDone)
 
+    /** Saves AniList, MyAnimeList and Trakt data to Google Drive. Reads those services only; Simkl is not used. */
+    fun startCloudBackup(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("cloudbackup", "Cloud backup", onDone)
+
     private fun launch(kind: String, source: String, onDone: ((SyncResult) -> Unit)?): Boolean {
         synchronized(lock) {
             if (running) return false
@@ -174,6 +189,7 @@ object SyncEngine {
                     result = when (kind) {
                         "verify" -> VerifyRun.run()
                         "letterboxd" -> LetterboxdRun.run()
+                        "cloudbackup" -> CloudBackupRun.run()
                         "preview" -> SyncRun.run(true, false)
                         "repair" -> SyncRun.run(false, true)
                         else -> SyncRun.run(false, false, auto = source == "Auto-sync")
@@ -194,11 +210,16 @@ object SyncEngine {
                 Cancel.reset()
                 if (kind == "sync" || kind == "repair") reportToDiscord(source, result, startedMs)
                 if (kind == "verify") reportVerify(result)
+                if (kind == "cloudbackup" && !result.stopped) reportBackup(result)
                 Diag.endRun(source, result, Guard.traktReads.get(), Simkl.posts.get())
                 recordRun(kind, source, result, startedMs)
                 if (kind != "preview") StateFiles.saveLastLog(text())
                 if (kind == "sync" && !result.stopped) {
                     Store.lastMessage = if (result.ok) result.message else "Failed: " + result.message
+                }
+                if (kind == "cloudbackup" && !result.stopped) {
+                    if (result.ok) Store.lastBackup = nowStamp()
+                    Store.lastBackupMessage = if (result.ok) result.message else "Failed: " + result.message
                 }
             } finally {
                 running = false

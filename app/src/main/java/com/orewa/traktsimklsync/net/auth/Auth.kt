@@ -3,6 +3,7 @@ package com.orewa.traktsimklsync.net.auth
 import com.orewa.traktsimklsync.data.accounts.SimklAccount
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.Store
+import com.orewa.traktsimklsync.net.google.Google
 import com.orewa.traktsimklsync.net.http.Net
 import com.orewa.traktsimklsync.net.simkl.Simkl
 import com.orewa.traktsimklsync.net.trakt.Trakt
@@ -20,12 +21,15 @@ class AuthState(
 )
 
 /**
- * Device-code logins for Trakt and for each Simkl account. Runs on a background thread; the screen watches the
+ * Device-code logins for Trakt, Google Drive (Cloud backup) and each Simkl account. Runs on a background thread; the screen watches the
  * states. A login is named by a key: "trakt", or "simkl:<account id>" (see [simklKey]), so several Simkl
  * accounts can be signed in one after another, each with its own Client ID.
  */
 object Auth {
     const val TRAKT = "trakt"
+
+    /** The Google Drive login used by Cloud backup. */
+    const val GOOGLE = "google"
 
     fun simklKey(accountId: String): String = "simkl:$accountId"
 
@@ -55,6 +59,11 @@ object Auth {
         if (svc == TRAKT) {
             if (Store.traktClientId.isEmpty()) return "Save your Trakt Client ID first."
             name = "Trakt"
+        } else if (svc == GOOGLE) {
+            if (Store.googleClientId.isEmpty() || Store.googleClientSecret.isEmpty()) {
+                return "Save the Google Client ID and Client secret first (Cloud backup)."
+            }
+            name = "Google"
         } else {
             if (acc == null) return "That Simkl account does not exist any more."
             if (acc.clientId.isEmpty()) return "Save the Client ID of '${acc.label}' first."
@@ -65,7 +74,13 @@ object Auth {
         onChange?.invoke()
         Thread {
             try {
-                if (acc == null) runTrakt(gen) else runSimkl(svc, acc, gen)
+                if (svc == TRAKT) {
+                    runTrakt(gen)
+                } else if (svc == GOOGLE) {
+                    runGoogle(gen)
+                } else if (acc != null) {
+                    runSimkl(svc, acc, gen)
+                }
             } catch (e: Exception) {
                 set(svc, gen, AuthState("error", e.message ?: e.toString()))
             }
@@ -76,7 +91,13 @@ object Auth {
     fun disconnect(svc: String) {
         counter(svc).incrementAndGet()
         states.remove(svc)
-        if (svc == TRAKT) Store.clearTrakt() else accountOf(svc)?.clearTokens()
+        if (svc == TRAKT) {
+            Store.clearTrakt()
+        } else if (svc == GOOGLE) {
+            Store.clearGoogle()
+        } else {
+            accountOf(svc)?.clearTokens()
+        }
         onChange?.invoke()
     }
 
@@ -142,6 +163,82 @@ object Auth {
             return
         }
         set(TRAKT, gen, AuthState("error", "The code expired. Tap Connect again."))
+    }
+
+    private fun runGoogle(gen: Int) {
+        val cid = Store.googleClientId
+        val secret = Store.googleClientSecret
+        val first = Net.call(
+            "POST", Google.OAUTH + "/device/code",
+            formBody = Net.form("client_id" to cid, "scope" to Google.SCOPE)
+        )
+        val d = first.obj()
+        if (first.status != 200 || d == null || !d.has("device_code")) {
+            set(
+                GOOGLE, gen,
+                AuthState(
+                    "error",
+                    "Google refused the Client ID (${first.status}). It must be an OAuth client of type " +
+                        "'TVs and Limited Input devices'. ${first.body.take(120)}"
+                )
+            )
+            return
+        }
+        val deviceCode = d.getString("device_code")
+        val deadline = System.currentTimeMillis() + d.optLong("expires_in", 1800L) * 1000L
+        var interval = d.optLong("interval", 5L)
+        set(
+            GOOGLE, gen,
+            AuthState(
+                "pending", "Open the link, sign in to Google and enter the code.",
+                d.optString("user_code", ""), d.optString("verification_url", "https://www.google.com/device")
+            )
+        )
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(interval * 1000L)
+            if (counter(GOOGLE).get() != gen) return
+            val p = Net.call(
+                "POST", Google.OAUTH + "/token",
+                formBody = Net.form(
+                    "client_id" to cid,
+                    "client_secret" to secret,
+                    "device_code" to deviceCode,
+                    "grant_type" to "urn:ietf:params:oauth:grant-type:device_code"
+                )
+            )
+            val o = p.obj()
+            if (p.status == 200 && o != null && o.has("access_token")) {
+                val refresh = if (o.isNull("refresh_token")) "" else o.optString("refresh_token", "")
+                if (refresh.isEmpty()) {
+                    set(
+                        GOOGLE, gen,
+                        AuthState(
+                            "error",
+                            "Google gave no long-lived login. Remove this app's access at myaccount.google.com/permissions, then tap Connect again."
+                        )
+                    )
+                    return
+                }
+                Store.setGoogleRefresh(refresh)
+                set(GOOGLE, gen, AuthState("done", "Google Drive connected."))
+                return
+            }
+            val err = if (o != null) o.optString("error", "") else ""
+            if (err == "authorization_pending") continue
+            if (err == "slow_down" || err == "rate_limit_exceeded") {
+                interval += 5L
+                continue
+            }
+            val msg = when (err) {
+                "access_denied" -> "Access was denied on Google."
+                "expired_token", "invalid_grant" -> "The code expired. Tap Connect again."
+                "invalid_client", "unauthorized_client" -> "Google does not accept this Client ID and secret. Check both (type: TVs and Limited Input devices)."
+                else -> "Google error ${p.status}: ${p.body.take(150)}"
+            }
+            set(GOOGLE, gen, AuthState("error", msg))
+            return
+        }
+        set(GOOGLE, gen, AuthState("error", "The code expired. Tap Connect again."))
     }
 
     private fun runSimkl(svc: String, acc: SimklAccount, gen: Int) {

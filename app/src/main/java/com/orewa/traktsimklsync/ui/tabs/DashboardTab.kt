@@ -286,6 +286,7 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         "repair" -> "Repair"
         "preview" -> "Preview"
         "letterboxd" -> "Letterboxd file"
+        "cloudbackup" -> "Cloud backup"
         else -> if (r.source == "Auto-sync") "Auto-sync" else "Sync"
     }
 
@@ -293,7 +294,7 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         if (!r.ok && r.stopped) return "Stopped"
         if (!r.ok) return "Failed"
         return when (r.kind) {
-            "verify", "preview", "letterboxd" -> r.message
+            "verify", "preview", "letterboxd", "cloudbackup" -> r.message
             else -> if (r.movies + r.episodes == 0) "Nothing new" else "+" + r.movies + " movies, +" + r.episodes + " eps"
         }
     }
@@ -335,8 +336,9 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
             sb.append("Titles Simkl could not match: ").append(r.unmatched).append("\n")
             if (r.rescued > 0) sb.append("Matched after a retry form: ").append(r.rescued).append("\n")
         }
+        if (r.kind == "cloudbackup") sb.append("Files saved to Google Drive: ").append(r.read).append("\n")
         sb.append("Trakt reads: ").append(r.traktReads).append("\n")
-        sb.append("Simkl requests: ").append(r.simklWrites).append("\n")
+        if (r.kind != "cloudbackup") sb.append("Simkl requests: ").append(r.simklWrites).append("\n")
         if (r.mode.isNotEmpty()) sb.append("Mode: ").append(r.mode).append("\n")
         AlertDialog.Builder(kit.ctx)
             .setTitle("Run details")

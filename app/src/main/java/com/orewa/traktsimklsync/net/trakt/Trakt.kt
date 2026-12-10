@@ -95,6 +95,24 @@ object Trakt {
         throw SyncError("Trakt rejected the login. Tap 'Connect Trakt' again.")
     }
 
+    /**
+     * One read for Cloud backup: login renewal and rate-limit handling like [get], but the answer is returned whatever
+     * its status is, so the caller can react (for example retry with a smaller page size).
+     */
+    fun readRaw(path: String): Resp {
+        for (attempt in 0..1) {
+            val token = ensureToken(attempt == 1)
+            val r = Net.call("GET", API + path, headers(token))
+            if (r.status == 401 && attempt == 0) continue
+            if (r.status == 429) {
+                val wait = r.header("retry-after") ?: "a few"
+                throw SyncError("Trakt is rate limiting this app (about 1000 reads per 5 minutes). Try again in $wait seconds.")
+            }
+            return r
+        }
+        throw SyncError("Trakt rejected the login. Tap 'Connect Trakt' again.")
+    }
+
     /** One streamed GET with login renewal and rate-limit handling. Returns the answer with its pagination header. */
     private fun <T> getStreamPage(path: String, parse: (java.io.InputStream) -> T): StreamResult<T> {
         for (attempt in 0..1) {
