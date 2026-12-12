@@ -39,8 +39,11 @@ interface Actions {
     /** Lets you choose where to save the last Letterboxd file. */
     fun saveLetterboxd()
 
-    /** Saves AniList, MyAnimeList and Trakt data to Google Drive (after a confirmation). */
+    /** Makes the anime backup zip from AniList, MyAnimeList and Trakt data (after a confirmation). */
     fun onCloudBackup()
+
+    /** Opens Android's Save dialog for the last anime backup zip (Google Drive is one of the places to pick). */
+    fun saveCloudBackup()
     fun pickBackup()
     fun pickRestore()
     fun pickDiag()

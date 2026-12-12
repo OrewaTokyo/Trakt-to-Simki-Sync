@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
 import com.orewa.traktsimklsync.background.job.AutoSync
-import com.orewa.traktsimklsync.core.cloudbackup.BackupPlan
 import com.orewa.traktsimklsync.core.util.nowSec
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.Store
@@ -206,26 +205,7 @@ object Doctor {
             }
         }
 
-        // 10. Cloud backup (only mentioned once it is being set up; no request is made)
-        val backupStarted = Store.googleClientId.isNotEmpty() || Store.googleConnected ||
-            Store.anilistUser.isNotEmpty() || Store.malUser.isNotEmpty()
-        if (backupStarted) {
-            if (Store.googleUnreadable) {
-                out.add(Check("Cloud backup", Check.BAD, "The saved Google Drive login can't be read on this phone any more.", "Reconnect Google Drive") { a.reconnect(Auth.GOOGLE) })
-            } else if (!Store.googleConnected) {
-                out.add(Check("Cloud backup", Check.WARN, "Google Drive is not connected yet.", "Connect Google Drive") { a.reconnect(Auth.GOOGLE) })
-            } else {
-                val why = BackupPlan.problem()
-                if (why != null) {
-                    out.add(Check("Cloud backup", Check.WARN, why, "Open keys", a.openKeys))
-                } else {
-                    val last = if (Store.lastBackup.isEmpty()) "no good backup yet" else "last good backup " + Store.lastBackup
-                    out.add(Check("Cloud backup", Check.OK, "Ready: " + BackupPlan.services().joinToString(", ") + "; $last."))
-                }
-            }
-        }
-
-        // 11. Discord
+        // 10. Discord
         if (Discord.configured()) {
             val when0 = if (Store.discordOnIdle) "after every sync" else "after every sync that found something (or failed)"
             out.add(Check("Discord report", Check.INFO, "Set up. A report is posted $when0.", "Send test", a.sendDiscordTest))
@@ -233,7 +213,7 @@ object Doctor {
             out.add(Check("Discord report", Check.INFO, "Off."))
         }
 
-        // 12. crashes and forced closes
+        // 11. crashes and forced closes
         val problems = Diag.recentProblems()
         if (problems.isEmpty()) {
             out.add(Check("Crashes", Check.OK, "No crashes or forced closes recorded."))

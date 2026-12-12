@@ -96,7 +96,7 @@ object Trakt {
     }
 
     /**
-     * One read for Cloud backup: login renewal and rate-limit handling like [get], but the answer is returned whatever
+     * One read for the anime backup: login renewal and rate-limit handling like [get], but the answer is returned whatever
      * its status is, so the caller can react (for example retry with a smaller page size).
      */
     fun readRaw(path: String): Resp {

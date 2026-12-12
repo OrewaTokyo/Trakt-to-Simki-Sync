@@ -8,7 +8,7 @@ import java.io.StringWriter
 import java.io.Writer
 
 /**
- * Read-only reads of your own Trakt lists for Cloud backup. Every page is written straight to the file as part of one
+ * Read-only reads of your own Trakt lists for the anime backup. Every page is written straight to the file as part of one
  * JSON array, so even a huge history is never held in memory. Only GET requests the Guard allows are made.
  */
 object TraktBackup {

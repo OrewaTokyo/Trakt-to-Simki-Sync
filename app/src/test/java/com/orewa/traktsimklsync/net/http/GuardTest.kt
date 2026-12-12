@@ -83,7 +83,7 @@ class GuardTest {
     }
 
     @Test
-    fun cloudBackupSitesAreLimitedToWhatTheBackupNeeds() {
+    fun animeBackupSitesAreLimitedToWhatTheBackupNeeds() {
         // AniList: only the list query (a POST to the root)
         assertTrue(allowed("POST", "https://graphql.anilist.co"))
         assertTrue(allowed("POST", "https://graphql.anilist.co/"))
@@ -96,23 +96,8 @@ class GuardTest {
         assertFalse(allowed("POST", "https://api.myanimelist.net/v2/users/someone/animelist"))
         assertFalse(allowed("PATCH", "https://api.myanimelist.net/v2/anime/1/my_list_status"))
         assertFalse(allowed("GET", "https://api.myanimelist.net.evil.example/v2/users/x/animelist"))
-    }
-
-    @Test
-    fun googleIsLimitedToSignInAndDriveFolderAndUpload() {
-        assertTrue(allowed("POST", "https://oauth2.googleapis.com/device/code"))
-        assertTrue(allowed("POST", "https://oauth2.googleapis.com/token"))
-        assertFalse(allowed("GET", "https://oauth2.googleapis.com/token"))
-        assertFalse(allowed("POST", "https://oauth2.googleapis.com/revoke"))
-        assertTrue(allowed("GET", "https://www.googleapis.com/drive/v3/files?q=name%3D%27x%27&fields=files(id)"))
-        assertTrue(allowed("POST", "https://www.googleapis.com/drive/v3/files?fields=id"))
-        assertTrue(allowed("POST", "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id"))
-        // nothing is ever deleted, changed or downloaded
-        assertFalse(allowed("DELETE", "https://www.googleapis.com/drive/v3/files/abc"))
-        assertFalse(allowed("PATCH", "https://www.googleapis.com/drive/v3/files/abc"))
-        assertFalse(allowed("GET", "https://www.googleapis.com/drive/v3/files/abc?alt=media"))
-        assertFalse(allowed("POST", "https://www.googleapis.com/drive/v3/files/abc/trash"))
-        assertFalse(allowed("GET", "https://www.googleapis.com/oauth2/v1/userinfo"))
-        assertFalse(allowed("POST", "http://oauth2.googleapis.com/token"))
+        // Google Drive is no longer used: the zip is saved with Android's own file picker
+        assertFalse(allowed("POST", "https://www.googleapis.com/upload/drive/v3/files"))
+        assertFalse(allowed("POST", "https://oauth2.googleapis.com/token"))
     }
 }

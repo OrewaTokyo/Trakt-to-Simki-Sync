@@ -286,7 +286,7 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         "repair" -> "Repair"
         "preview" -> "Preview"
         "letterboxd" -> "Letterboxd file"
-        "cloudbackup" -> "Cloud backup"
+        "cloudbackup" -> "Anime backup"
         else -> if (r.source == "Auto-sync") "Auto-sync" else "Sync"
     }
 
@@ -336,7 +336,7 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
             sb.append("Titles Simkl could not match: ").append(r.unmatched).append("\n")
             if (r.rescued > 0) sb.append("Matched after a retry form: ").append(r.rescued).append("\n")
         }
-        if (r.kind == "cloudbackup") sb.append("Files saved to Google Drive: ").append(r.read).append("\n")
+        if (r.kind == "cloudbackup") sb.append("Files in the backup zip: ").append(r.read).append("\n")
         sb.append("Trakt reads: ").append(r.traktReads).append("\n")
         if (r.kind != "cloudbackup") sb.append("Simkl requests: ").append(r.simklWrites).append("\n")
         if (r.mode.isNotEmpty()) sb.append("Mode: ").append(r.mode).append("\n")

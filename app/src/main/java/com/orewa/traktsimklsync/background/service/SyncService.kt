@@ -140,8 +140,8 @@ class SyncService : Service() {
                 okTitle = "Letterboxd file ready"
                 badTitle = "Letterboxd file failed"
             } else if (runMode == "cloudbackup") {
-                okTitle = "Cloud backup finished"
-                badTitle = "Cloud backup did not finish"
+                okTitle = "Anime backup ready"
+                badTitle = "Anime backup did not finish"
             } else {
                 okTitle = "Sync finished"
                 badTitle = "Sync did not finish"

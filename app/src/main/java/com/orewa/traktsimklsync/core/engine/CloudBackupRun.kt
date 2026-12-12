@@ -2,30 +2,32 @@ package com.orewa.traktsimklsync.core.engine
 
 import com.orewa.traktsimklsync.core.cloudbackup.BackupPlan
 import com.orewa.traktsimklsync.core.model.SyncResult
-import com.orewa.traktsimklsync.data.export.BackupStaging
-import com.orewa.traktsimklsync.data.store.Store
-import com.orewa.traktsimklsync.net.google.Drive
-import com.orewa.traktsimklsync.net.google.Google
+import com.orewa.traktsimklsync.data.export.CloudBackupExport
 import com.orewa.traktsimklsync.net.http.Guard
 import com.orewa.traktsimklsync.net.http.Net
 import com.orewa.traktsimklsync.net.http.StopRequested
 import com.orewa.traktsimklsync.net.http.SyncError
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
- * Saves your AniList, MyAnimeList and Trakt data to your own Google Drive as JSON files:
+ * Makes one backup file from your AniList, MyAnimeList and Trakt data:
  *
- *   Anime Backups / 2026-12-10_143012 / AniList | MyAnimeList | Trakt / *.json  (+ backup-info.json)
+ *   anime-backup.zip: AniList/*.json, MyAnimeList/*.json, Trakt/*.json and backup-info.json
  *
- * Every file is written to the phone's cache, uploaded and deleted before the next one starts. A service that fails
- * does not stop the others. Nothing is changed on AniList, MyAnimeList or Trakt (all reads), and nothing on Drive is
- * ever deleted or overwritten: each backup is a new folder. Simkl and the sync memory are not used.
+ * You then save that zip wherever you like (Google Drive, the phone...) with Android's own Save dialog, so no
+ * Google login or keys are needed. Every list is written to a temporary file, put in the zip and deleted before the
+ * next one starts, so a huge Trakt history is never held in memory. A service that fails does not stop the others.
+ * Nothing is changed on AniList, MyAnimeList or Trakt (all reads). Simkl and the sync memory are not used.
  */
 internal object CloudBackupRun {
     private fun log(m: String) = SyncEngine.log(m)
@@ -46,45 +48,52 @@ internal object CloudBackupRun {
         return f.format(Date())
     }
 
+    private fun addEntry(zos: ZipOutputStream, name: String, f: File) {
+        zos.putNextEntry(ZipEntry(name))
+        f.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                zos.write(buf, 0, n)
+            }
+        }
+        zos.closeEntry()
+    }
+
     fun run(): SyncResult {
         val why = BackupPlan.problem()
         if (why != null) throw SyncError(why)
         val steps = BackupPlan.steps()
         Guard.traktReads.set(0)
         SyncEngine.progressDone = 0
-        SyncEngine.progressTotal = steps.size + 1
-        log("Cloud backup: " + BackupPlan.services().joinToString(", ") + " to Google Drive.")
+        SyncEngine.progressTotal = steps.size
+        log("Anime backup: " + BackupPlan.services().joinToString(", ") + ".")
         log("Nothing is changed on those services: this only reads your lists.")
 
-        log("Signing in to Google...")
-        val drive = Drive(Google.accessToken())
-        SyncEngine.checkStop()
-        val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.US).format(Date())
-        val root = drive.ensureFolder(BackupPlan.ROOT_FOLDER, "root")
-        val runDir = drive.ensureFolder(stamp, root)
-        log("Drive folder: ${BackupPlan.ROOT_FOLDER}/$stamp")
-
-        val dirs = HashMap<String, String>()
         val done = ArrayList<Done>()
         val failed = ArrayList<Failed>()
-        BackupStaging.clear()
+        CloudBackupExport.clearParts()
+        val tmp = CloudBackupExport.tmpZip()
+        tmp.delete()
+        val zos = ZipOutputStream(BufferedOutputStream(FileOutputStream(tmp)))
+        var finished = false
         try {
             for (st in steps) {
                 SyncEngine.checkStop()
                 log("${st.service}: ${st.label}...")
-                val f = BackupStaging.file(st.fileName)
+                val f = CloudBackupExport.part(st.fileName)
                 try {
                     val entries = f.bufferedWriter(Charsets.UTF_8).use { w -> st.make(w) }
                     SyncEngine.checkStop()
                     val bytes = f.length()
-                    val dir = dirs.getOrPut(st.service) { drive.ensureFolder(st.service, runDir) }
-                    drive.upload(st.fileName, dir, f)
+                    addEntry(zos, st.service + "/" + st.fileName, f)
                     done.add(Done(st.service, st.fileName, entries, bytes))
-                    log("  saved ${st.service}/${st.fileName}: $entries entries, ${size(bytes)}")
+                    log("  added ${st.service}/${st.fileName}: $entries entries, ${size(bytes)}")
                 } catch (e: StopRequested) {
                     throw e
                 } catch (e: SyncError) {
-                    // No internet: every other file would fail the same way, so end the run (it can be started again).
+                    // No internet: every other list would fail the same way, so end the run (it can be started again).
                     if (e.transient) throw e
                     failed.add(Failed(st.service, st.fileName, e.message ?: "failed"))
                     log("  FAILED ${st.service}/${st.fileName}: ${e.message}")
@@ -97,13 +106,11 @@ internal object CloudBackupRun {
                 }
             }
 
-            // A small note about this backup, next to its files (no logins, keys or names).
-            SyncEngine.checkStop()
+            // A small note about this backup, inside the zip (no logins, keys or names).
             val info = JSONObject()
             info.put("app", Net.APP_NAME)
             info.put("version", Net.APP_VERSION)
             info.put("created_utc", utcStamp())
-            info.put("folder", stamp)
             val doneArr = JSONArray()
             for (d in done) {
                 doneArr.put(JSONObject().put("service", d.service).put("file", d.name).put("entries", d.entries).put("bytes", d.bytes))
@@ -114,28 +121,25 @@ internal object CloudBackupRun {
                 failArr.put(JSONObject().put("service", x.service).put("file", x.name).put("error", x.error))
             }
             info.put("failed", failArr)
-            val infoFile = BackupStaging.file("backup-info.json")
-            try {
-                infoFile.writeText(info.toString(2), Charsets.UTF_8)
-                drive.upload("backup-info.json", runDir, infoFile)
-            } catch (e: StopRequested) {
-                throw e
-            } catch (e: Exception) {
-                log("  could not save backup-info.json: ${e.message}")
-            } finally {
-                infoFile.delete()
-                SyncEngine.progressDone = SyncEngine.progressDone + 1
-            }
+            zos.putNextEntry(ZipEntry("backup-info.json"))
+            zos.write(info.toString(2).toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+            finished = true
         } finally {
-            BackupStaging.clear()
+            try {
+                zos.close()
+            } catch (e: Exception) {
+                // already closed or broken: the file is dropped below if the run did not finish
+            }
+            CloudBackupExport.clearParts()
+            if (!finished) tmp.delete()
         }
 
         var entriesTotal = 0
         for (d in done) entriesTotal += d.entries
         val sb = StringBuilder()
-        sb.append("Folder: ").append(BackupPlan.ROOT_FOLDER).append("/").append(stamp).append("\n")
         for (d in done) {
-            sb.append("saved ").append(d.service).append("/").append(d.name).append(": ")
+            sb.append(d.service).append("/").append(d.name).append(": ")
                 .append(d.entries).append(" entries, ").append(size(d.bytes)).append("\n")
         }
         for (x in failed) {
@@ -145,17 +149,24 @@ internal object CloudBackupRun {
         log("Requests this run: Trakt ${Guard.traktReads.get()} read(s). 0 changes made to your Trakt account.")
 
         if (done.isEmpty()) {
-            val first = if (failed.isEmpty()) "no file could be made" else failed[0].error
+            tmp.delete()
+            val first = if (failed.isEmpty()) "no list could be made" else failed[0].error
             val m = "Nothing was backed up: $first"
             log(m)
             return SyncResult(false, m, 0, 0, detail = detail)
         }
+        val zipSize = tmp.length()
+        val head = "${done.size} file(s), $entriesTotal entries, zip ${size(zipSize)}"
+        if (!CloudBackupExport.commit(head + "\n" + detail)) {
+            tmp.delete()
+            throw SyncError("Could not keep the backup file on this phone (is the storage full?).")
+        }
         if (failed.isNotEmpty()) {
-            val m = "Partly backed up: ${done.size} file(s) saved, ${failed.size} failed (see the log)."
+            val m = "Partly backed up: ${done.size} file(s) in the zip, ${failed.size} failed (see the log). Save the zip from Tools."
             log(m)
             return SyncResult(false, m, 0, 0, read = done.size, detail = detail)
         }
-        val m = "Backed up ${done.size} file(s), $entriesTotal entries, to Google Drive: ${BackupPlan.ROOT_FOLDER}/$stamp"
+        val m = "Backup ready: $head. Save it from Tools (for example to Google Drive)."
         log(m)
         return SyncResult(true, m, 0, 0, read = done.size, detail = detail)
     }

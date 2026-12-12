@@ -11,17 +11,15 @@ import java.util.concurrent.atomic.AtomicInteger
  *  - auth.trakt.tv: ONLY the sign-in calls (device code, device token, token refresh).
  *  - any other Trakt address, any non-https address, and any unknown host is blocked.
  * Simkl, and your own Discord webhook (POST /api/webhooks/... only), are the other places it may talk to.
- * Cloud backup adds a few more, each limited to what the backup needs:
+ * The anime backup adds a few more, each limited to what the backup needs:
  *  - api.trakt.tv: more GET reads of your own lists (ratings, watchlist, collection, favorites, custom lists).
  *  - graphql.anilist.co: POST of the one fixed list query. api.myanimelist.net: GET of a user's list.
- *  - oauth2.googleapis.com: Google sign-in only. www.googleapis.com: Drive folder lookup/creation and file upload
- *    only (no delete, no update, no download).
  * Note: Trakt cannot limit a login token to read-only, so this protection lives in this code.
  */
 object Guard {
     val traktReads = AtomicInteger(0)
 
-    /** Extra Trakt reads used only by Cloud backup (plain GETs of your own lists). */
+    /** Extra Trakt reads used only by the anime backup (plain GETs of your own lists). */
     private val TRAKT_BACKUP_READS = setOf(
         "/users/me/ratings", "/users/me/watchlist", "/users/me/collection/movies",
         "/users/me/collection/shows", "/users/me/favorites", "/users/me/lists"
@@ -55,7 +53,7 @@ object Guard {
         }
         if (host.contains("trakt")) throw SyncError("Blocked: unexpected Trakt address $host.")
         if (host == "api.simkl.com") return
-        // ---- Cloud backup ----
+        // ---- anime backup ----
         if (host == "graphql.anilist.co") {
             if (m == "POST" && (path == "" || path == "/")) return
             throw SyncError("Blocked: this app only sends its list query to AniList, not $m $path.")
@@ -64,19 +62,9 @@ object Guard {
             if (m == "GET" && path.startsWith("/v2/users/")) return
             throw SyncError("Blocked: this app only reads user lists from MyAnimeList, not $m $path.")
         }
-        if (host == "oauth2.googleapis.com") {
-            if (m == "POST" && (path == "/device/code" || path == "/token")) return
-            throw SyncError("Blocked: this app only uses Google sign-in, not $m $path.")
-        }
-        if (host == "www.googleapis.com") {
-            val drive = (m == "GET" && path == "/drive/v3/files") ||
-                (m == "POST" && (path == "/drive/v3/files" || path == "/upload/drive/v3/files"))
-            if (drive) return
-            throw SyncError("Blocked: this app only looks up folders and uploads backup files on Google Drive, not $m $path.")
-        }
         throw SyncError(
-            "Blocked: the app only talks to Trakt (read-only), Simkl, your Discord webhook and, for Cloud backup, " +
-                "AniList, MyAnimeList and your Google Drive, not $host."
+            "Blocked: the app only talks to Trakt (read-only), Simkl, your Discord webhook and, for the anime backup, " +
+                "AniList and MyAnimeList (reads only), not $host."
         )
     }
 }

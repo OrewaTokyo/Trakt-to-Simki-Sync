@@ -3,7 +3,7 @@
 Personal Android app: copies your **Trakt watch history to Simkl** (one or **several Simkl accounts at once**), keeping the
 original date and time of every watch. Open the app, tap **Sync**.
 
-It can also **back up your AniList, MyAnimeList and Trakt data to your own Google Drive** as JSON files (see *Cloud backup* below).
+It can also **back up your AniList, MyAnimeList and Trakt data** into one zip file that you save to Google Drive (or anywhere) with Android's file picker (see *Anime backup* below).
 
 No extra libraries: plain Kotlin + the Android SDK. Android 7.0+.
 
@@ -18,8 +18,8 @@ Five tabs along the bottom (with icons):
   duration. Tap a run for its details. *Export CSV* saves the whole history; *Clear history* resets it. Every HTTP attempt is
   counted, retries included, because the services count them too; the counters keep 90 days and the history the latest 300 runs.
 - **Log**: the activity log of the current or last run, shown in a list (fast even when it is long), colour-coded, with an *All / Problems only* switch and Copy / Share.
-- **Tools**: Doctor, Verify / Fix gaps, unmatched titles, the Letterboxd file, **Cloud backup** (back up to Google Drive), sync memory (re-read / forget), backup and restore, diagnostics.
-- **Settings**: accounts and API keys, sync options (including how often the deep check runs), **Cloud backup** (Google Drive login, AniList / MyAnimeList names, what to include), the Discord report, and an About card.
+- **Tools**: Doctor, Verify / Fix gaps, unmatched titles, the Letterboxd file, **Anime backup** (make the backup zip, then save it), sync memory (re-read / forget), backup and restore, diagnostics.
+- **Settings**: accounts and API keys, sync options (including how often the deep check runs), **Anime backup** (AniList / MyAnimeList names, what to include), the Discord report, and an About card.
 
 ## Project layout
 
@@ -32,7 +32,7 @@ core/            the sync logic (no Android screens here)
   batch/           building Simkl requests, reading not_found answers
   retry/           retry forms (RetryShape), the retry steps (RetryLadder), wait times (Cooldown)
   engine/          SyncEngine (runs one job at a time), SyncRun, ReadPlan (what to read from Trakt), VerifyRun, LetterboxdRun,
-                   CloudBackupRun (the backup to Google Drive)
+                   CloudBackupRun (the anime backup zip)
   letterboxd/      LetterboxdCsv: Trakt movie plays -> Letterboxd import file
   cloudbackup/     BackupPlan (which files a backup makes), JsonPages (joins result pages into one JSON array)
 data/            everything the app remembers
@@ -42,15 +42,14 @@ data/            everything the app remembers
                    run history (RunLog), last log (StateFiles)
   security/        Keystore encryption
   backup/          backup / restore file
-  export/          the last Letterboxd import file, kept until you save it; BackupStaging (cache folder for a backup in progress)
+  export/          the last Letterboxd import file, kept until you save it; CloudBackupExport (the last anime backup zip, kept until you save it)
 net/             everything that talks to the internet
   http/            Net, Guard (read-only rule), Cancel (instant Stop), errors
   trakt/           Trakt client, the streaming reader for Verify, TraktBackup (pages of your lists -> one JSON file)
   simkl/           Simkl client
-  anilist/         AniList list reader (Cloud backup)
-  mal/             MyAnimeList list reader (Cloud backup)
-  google/          Google sign-in and the few Drive calls the backup needs (find/create folder, upload)
-  auth/            device-code sign-in (Trakt, Simkl, Google Drive), account-switch check
+  anilist/         AniList list reader (anime backup)
+  mal/             MyAnimeList list reader (anime backup)
+  auth/            device-code sign-in (Trakt, Simkl), account-switch check
 background/      things that run without the screen
   service/         foreground sync service
   job/             daily auto-sync
@@ -131,50 +130,42 @@ Rules taken from Letterboxd's import page (https://letterboxd.com/about/importin
 - Max 1 MB per file: a very large history is split into several complete files in one .zip.
 - There is **no undo** on Letterboxd's side, and a film already in your diary on a *different* date is added as a new entry.
 
-## Cloud backup (AniList, MyAnimeList, Trakt -> Google Drive)
+## Anime backup (AniList, MyAnimeList, Trakt -> one zip)
 
-**Tools > Cloud backup > Back up now** saves your lists as JSON files in your own Google Drive, in a new folder each time:
+**Tools > Anime backup > Back up now** reads your lists and puts them in ONE zip file. When it is ready tap **Save** and pick
+where it goes. To keep it in **Google Drive**, choose Drive in Android's file picker (left list or the three-line menu), pick
+a folder and save. No Google login, no Google Cloud project, no keys: Android's own picker does the upload.
 
 ```
-Anime Backups/
-└─ 2026-12-10_143012/
-   ├─ AniList/        anilist_anime.json, anilist_manga.json
-   ├─ MyAnimeList/    mal_anime.json, mal_manga.json
-   ├─ Trakt/          trakt_watched_movies.json, trakt_watched_shows.json, trakt_ratings.json, trakt_watchlist.json,
-   │                   trakt_collection_movies.json, trakt_collection_shows.json, trakt_favorites.json,
-   │                   trakt_history.json, trakt_lists.json
-   └─ backup-info.json   what was saved (counts, sizes) and what failed; no logins, keys or names
+anime-backup-2026-12-10_143012.zip
+├─ AniList/        anilist_anime.json, anilist_manga.json
+├─ MyAnimeList/    mal_anime.json, mal_manga.json
+├─ Trakt/          trakt_watched_movies.json, trakt_watched_shows.json, trakt_ratings.json, trakt_watchlist.json,
+│                   trakt_collection_movies.json, trakt_collection_shows.json, trakt_favorites.json,
+│                   trakt_history.json, trakt_lists.json
+└─ backup-info.json   what was saved (counts, sizes) and what failed; no logins, keys or names
 ```
 
-Set it up once under **Settings > Cloud backup**:
+Set it up under **Settings > Anime backup** (everything is optional; a service you leave empty is skipped):
 
-1. **Google Drive** (needed). In https://console.cloud.google.com make a project, then:
-   - *APIs & Services > Library*: turn on **Google Drive API**.
-   - *OAuth consent screen*: External, fill the basics, add yourself as a test user. Set the publishing status to
-     **In production**, otherwise Google signs you out every 7 days. Only the narrow `drive.file` scope is used, so no
-     verification is needed.
-   - *Credentials > Create credentials > OAuth client ID*, type **TVs and Limited Input devices**.
-   - Paste the **Client ID** and **Client secret** in the app, tap *Save backup keys*, then **Connect** on Google Drive,
-     open the link and enter the code.
-2. **Trakt**: nothing more to enter; it uses your Trakt login. Use the switch to leave it out.
-3. **AniList** (optional): your username. Public lists need no key; paste an access token to include private entries.
-4. **MyAnimeList** (optional): your username and a Client ID from https://myanimelist.net/apiconfig (App Type: other). The
-   list must be public (MAL's API can't read a private list with only a Client ID).
+1. **Trakt**: nothing to enter; it uses your Trakt login. Use the switch to leave it out.
+2. **AniList**: your username. Public lists need no key; paste an access token to include private entries.
+3. **MyAnimeList**: your username and a Client ID from https://myanimelist.net/apiconfig (App Type: other). The list must be
+   public (MAL's API can't read a private list with only a Client ID).
 
-A service you leave empty is skipped.
-
-- **Safe by design:** AniList, MyAnimeList and Trakt are only read. On Drive the app can only look up folders and upload new
-  files (`Guard` allows nothing else): it never deletes, overwrites or downloads, and with the `drive.file` scope it can only see
-  what it created itself. Each backup is a new dated folder, so old backups stay until you delete them in Drive.
-- **Big histories are fine:** every file is written to the phone's cache, uploaded and deleted before the next one starts, and
-  Trakt pages are streamed into the file, so nothing big is held in memory. Nothing is left on the phone afterwards.
-- **One service failing does not stop the others.** The log, the notification and the Discord report (if set) say what was
-  saved and what failed. No internet ends the run so you can start it again.
+- **Safe by design:** AniList, MyAnimeList and Trakt are only read (`Guard` allows nothing else). The app never talks to
+  Google at all.
+- **Big histories are fine:** every list is written to a temporary file, put in the zip and deleted before the next one starts,
+  and Trakt pages are streamed into the file, so nothing big is held in memory.
+- **The zip stays in the app** (Tools shows "Ready to save") until the next backup replaces it, so you can save it again or in
+  another place. Saving copies it in pieces to the place you pick.
+- **One service failing does not stop the others.** The log, the notification and the Discord report (if set) say what is in the
+  zip and what failed. No internet ends the run so you can start it again.
 - Runs as a foreground service like a sync (progress notification, Stop button, keeps going if you leave the app). It is
-  manual only: there is no daily backup.
+  manual only: saving needs you to pick a place, so there is no daily backup.
 - Uses a few dozen Trakt reads for a normal library (well under Trakt's 1000 per 5 minutes) and no Simkl requests.
-- The run appears in the Dashboard history as *Cloud backup*. Google login, Client secret and the AniList token are encrypted
-  with the Android Keystore like the other logins. The *Backup* in Tools (sync memory) does not include them.
+- The run appears in the Dashboard history as *Anime backup*. The AniList token is encrypted with the Android Keystore like the
+  other logins. The *Backup* in Tools (sync memory) does not include these settings.
 
 ## Read-only on Trakt
 
@@ -182,13 +173,11 @@ The app never writes to your Trakt account. Every network request passes one che
 (`Guard` in `net/http/Guard.kt`) before it is sent:
 
 - `api.trakt.tv`: only reads: `GET /sync/history`, `/sync/last_activities`, `/users/settings`, `/users/me/watched/movies` and
-  `/users/me/watched/shows`; and, for Cloud backup only, `GET /users/me/ratings`, `/watchlist`, `/collection/movies`,
+  `/users/me/watched/shows`; and, for the anime backup only, `GET /users/me/ratings`, `/watchlist`, `/collection/movies`,
   `/collection/shows`, `/favorites`, `/lists` and `/lists/<number>/items`. Anything else is blocked.
 - `auth.trakt.tv`: only the sign-in calls (device code, device token, renew login).
-- Simkl, and your own Discord webhook (`POST /api/webhooks/...` only), are the other places it may talk to. Cloud backup adds
-  exactly these: AniList (`POST` of the one list query), MyAnimeList (`GET /v2/users/...`), Google sign-in
-  (`oauth2.googleapis.com`: device code and token only) and Google Drive (`www.googleapis.com`: folder lookup, folder creation
-  and file upload only).
+- Simkl, and your own Discord webhook (`POST /api/webhooks/...` only), are the other places it may talk to. The anime backup adds
+  exactly these: AniList (`POST` of the one list query) and MyAnimeList (`GET /v2/users/...`).
 - Any other Trakt address, any non-https address and any unknown host is blocked.
 
 The sync log ends with a line like "Trakt: 3 read request(s), 0 changes made".

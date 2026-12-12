@@ -31,6 +31,7 @@ import com.orewa.traktsimklsync.core.cloudbackup.BackupPlan
 import com.orewa.traktsimklsync.core.engine.SyncEngine
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.backup.Backup
+import com.orewa.traktsimklsync.data.export.CloudBackupExport
 import com.orewa.traktsimklsync.data.export.LetterboxdExport
 import com.orewa.traktsimklsync.data.store.RunLog
 import com.orewa.traktsimklsync.data.store.StateFiles
@@ -65,6 +66,7 @@ class MainActivity : Activity(), Actions {
         private const val REQ_DIAG = 203
         private const val REQ_CSV = 204
         private const val REQ_LETTERBOXD = 205
+        private const val REQ_CLOUD = 206
         const val ACTION_SYNC_NOW = "com.orewa.traktsimklsync.SYNC_NOW"
         const val ACTION_PREVIEW = "com.orewa.traktsimklsync.PREVIEW"
         private const val STATE_TAB = "tab"
@@ -90,6 +92,9 @@ class MainActivity : Activity(), Actions {
 
     /** A Letterboxd file was asked for and the dialog that offers to save it has not been shown yet. */
     private var pendingLetterboxd = false
+
+    /** An anime backup was asked for and the dialog that offers to save it has not been shown yet. */
+    private var pendingCloudBackup = false
     private var renderPending = false
 
     /** Redraws at most every 250 ms, so a busy sync log does not make the screen lag. */
@@ -311,8 +316,6 @@ class MainActivity : Activity(), Actions {
     private fun nameOf(svc: String): String =
         if (svc == Auth.TRAKT) {
             "Trakt"
-        } else if (svc == Auth.GOOGLE) {
-            "Google Drive"
         } else {
             SimklAccounts.get(svc.removePrefix("simkl:"))?.label ?: "Simkl"
         }
@@ -685,15 +688,17 @@ class MainActivity : Activity(), Actions {
         }
         val names = BackupPlan.services().joinToString(", ")
         confirm(
-            "Back up $names to your Google Drive now?\n\n" +
-                "Each service is only read (nothing is changed on it) and saved as JSON files in a new folder: " +
-                BackupPlan.ROOT_FOLDER + " / date. A big history can take a few minutes; you can leave the app, and Stop is on the Sync tab.",
+            "Make a backup of $names now?\n\n" +
+                "Each service is only read (nothing is changed on it). Everything goes into one .zip file; when it is ready you " +
+                "choose where to save it, for example Google Drive. A big history can take a few minutes; you can leave the app, " +
+                "and Stop is on the Sync tab.",
             "Back up"
         ) {
             askNotifications()
+            pendingCloudBackup = true
             startingUntil = System.currentTimeMillis() + 4000L
             try {
-                SyncService.start(this, false, "cloudbackup", "Cloud backup")
+                SyncService.start(this, false, "cloudbackup", "Anime backup")
             } catch (e: Exception) {
                 toast("Could not start the background service; backing up inside the app instead.")
                 SyncEngine.startCloudBackup()
@@ -702,6 +707,31 @@ class MainActivity : Activity(), Actions {
             selectTab(TAB_LOG)
             render()
         }
+    }
+
+    override fun saveCloudBackup() {
+        if (!CloudBackupExport.exists()) {
+            toast("Make the backup first.")
+            return
+        }
+        pickSave(CloudBackupExport.fileName(stampName(false)), CloudBackupExport.mime(), REQ_CLOUD)
+    }
+
+    /** After the backup was made: say what is in it and offer to save it (in the picker, choose Drive to put it there). */
+    private fun checkCloudBackupDone(running: Boolean) {
+        if (!pendingCloudBackup || running || System.currentTimeMillis() < startingUntil) return
+        pendingCloudBackup = false
+        if (SyncEngine.runKind != "cloudbackup" || !CloudBackupExport.exists()) return
+        AlertDialog.Builder(this)
+            .setTitle("Anime backup ready")
+            .setMessage(
+                CloudBackupExport.summary() + "\n\n" +
+                    "Tap Save, then pick where it goes. To put it in Google Drive, choose Drive in the list on the left " +
+                    "(or the three-line menu) and pick a folder. The file stays in the app until you make the next backup."
+            )
+            .setPositiveButton("Save") { _, _ -> saveCloudBackup() }
+            .setNegativeButton("Later", null)
+            .show()
     }
 
     override fun saveLetterboxd() {
@@ -774,11 +804,31 @@ class MainActivity : Activity(), Actions {
             writeTo(uri, "History saved.") { RunLog.toCsv(RunLog.load()).toByteArray(Charsets.UTF_8) }
         } else if (requestCode == REQ_LETTERBOXD) {
             writeTo(uri, "Letterboxd file saved. Upload it at letterboxd.com/import.") { LetterboxdExport.bytes() }
+        } else if (requestCode == REQ_CLOUD) {
+            copyFileTo(uri, "Anime backup saved.", CloudBackupExport.zip())
         } else if (requestCode == REQ_DIAG) {
             writeTo(uri, "Diagnostics file saved.") { Diag.buildZip() }
         } else if (requestCode == REQ_RESTORE) {
             readBackup(uri)
         }
+    }
+
+    /** Copies a file on this phone to the chosen file in pieces (a big backup is never read into memory), off the main thread. */
+    private fun copyFileTo(uri: Uri, okMsg: String, source: java.io.File) {
+        Thread {
+            val err = try {
+                val os = contentResolver.openOutputStream(uri)
+                if (os == null) {
+                    "Could not open the file."
+                } else {
+                    os.use { out -> source.inputStream().use { it.copyTo(out) } }
+                    ""
+                }
+            } catch (e: Exception) {
+                e.message ?: e.toString()
+            }
+            runOnUiThread { toast(if (err.isEmpty()) okMsg else "Failed: $err") }
+        }.start()
     }
 
     /** Builds the bytes and writes them to the chosen file, off the main thread. */
@@ -839,6 +889,7 @@ class MainActivity : Activity(), Actions {
     override fun render() {
         val running = SyncEngine.running
         checkLetterboxdDone(running)
+        checkCloudBackupDone(running)
         val s = ViewState(
             traktOn = Store.traktConnected,
             simklOn = SimklAccounts.anyUsable(),

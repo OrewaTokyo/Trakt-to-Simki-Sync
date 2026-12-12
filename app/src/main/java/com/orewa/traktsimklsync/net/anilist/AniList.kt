@@ -9,7 +9,7 @@ import org.json.JSONObject
 import java.io.Writer
 
 /**
- * Reads a user's anime or manga list from AniList (GraphQL) for Cloud backup. Public lists need only the username;
+ * Reads a user's anime or manga list from AniList (GraphQL) for the anime backup. Public lists need only the username;
  * an access token adds the private entries. The app only ever sends the one fixed list query below.
  */
 object AniList {

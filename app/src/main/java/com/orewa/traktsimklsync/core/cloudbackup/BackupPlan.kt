@@ -9,10 +9,9 @@ import java.io.Writer
 /** One file of a backup: which service it belongs to, its name on Drive, and how to write it. [make] returns the entry count. */
 class BackupStep(val service: String, val fileName: String, val label: String, val make: (Writer) -> Int)
 
-/** What Cloud backup will save, worked out from the saved settings. */
+/** What the anime backup will save, worked out from the saved settings. */
 object BackupPlan {
-    const val ROOT_FOLDER = "Anime Backups"
-    const val ANILIST = "AniList"
+        const val ANILIST = "AniList"
     const val MAL = "MyAnimeList"
     const val TRAKT = "Trakt"
 
@@ -38,13 +37,8 @@ object BackupPlan {
 
     /** Why a backup cannot start right now, or null when it can. */
     fun problem(): String? {
-        if (Store.googleClientId.isEmpty() || Store.googleClientSecret.isEmpty()) {
-            return "Save the Google Client ID and Client secret first (Settings, Cloud backup)."
-        }
-        if (Store.googleUnreadable) return "The saved Google login can't be read any more. Reconnect Google Drive (Settings, Cloud backup)."
-        if (!Store.googleConnected) return "Connect Google Drive first (Settings, Cloud backup)."
         if (services().isEmpty()) {
-            return "Nothing to back up yet: add an AniList or MyAnimeList username, or turn Trakt on (Settings, Cloud backup)."
+            return "Nothing to back up yet: add an AniList or MyAnimeList username, or turn Trakt on (Settings, Anime backup)."
         }
         return null
     }

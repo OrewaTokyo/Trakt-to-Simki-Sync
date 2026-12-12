@@ -22,7 +22,7 @@ object Store {
 
     private val SECURE_KEYS = listOf(
         "trakt_client_secret", "trakt_access", "trakt_refresh", "discord_webhook",
-        "anilist_token", "google_client_secret", "google_refresh"
+        "anilist_token"
     )
 
     fun init(ctx: Context) {
@@ -33,7 +33,7 @@ object Store {
         // Simkl accounts keep their own settings; an older single-account install is moved into account 1 here.
         SimklAccounts.init(app)
         com.orewa.traktsimklsync.data.export.LetterboxdExport.init(app)
-        com.orewa.traktsimklsync.data.export.BackupStaging.init(app)
+        com.orewa.traktsimklsync.data.export.CloudBackupExport.init(app)
     }
 
     /** Older versions saved secrets as plain text. Encrypt them once. */
@@ -190,7 +190,7 @@ object Store {
         get() = gs("trakt_account")
         set(v) = ps("trakt_account", v)
 
-    // ---- cloud backup (AniList, MyAnimeList, Trakt -> Google Drive) ----
+    // ---- anime backup (AniList, MyAnimeList, Trakt -> one .zip file) ----
     var anilistUser: String
         get() = gs("anilist_user")
         set(v) = ps("anilist_user", v)
@@ -205,36 +205,12 @@ object Store {
     var malClientId: String
         get() = gs("mal_client_id")
         set(v) = ps("mal_client_id", v)
-    var googleClientId: String
-        get() = gs("google_client_id")
-        set(v) = ps("google_client_id", v)
-    var googleClientSecret: String
-        get() = gsSecure("google_client_secret")
-        set(v) = psSecure("google_client_secret", v)
-
-    /** Long-lived Google Drive login. A short access token is requested from it for each backup. */
-    val googleRefresh: String get() = gsSecure("google_refresh")
-
-    /** A Google login is saved (cheap: no decryption). */
-    val googleConnected: Boolean get() = gs("google_refresh").isNotEmpty()
-
-    /** A Google login is saved but cannot be decrypted (the phone's Keystore key changed): reconnect. */
-    val googleUnreadable: Boolean get() = googleConnected && googleRefresh.isEmpty()
-
-    fun setGoogleRefresh(token: String) {
-        p.edit().putString("google_refresh", encryptOrFail(token)).commit()
-    }
-
-    fun clearGoogle() {
-        p.edit().remove("google_refresh").commit()
-    }
-
-    /** Include the Trakt data in the cloud backup (when Trakt is connected). */
+    /** Include the Trakt data in the anime backup (when Trakt is connected). */
     var backupTrakt: Boolean
         get() = gb("backup_trakt", true)
         set(v) = pb("backup_trakt", v)
 
-    /** When the last fully successful cloud backup finished ("2026-12-10 14:30"), and the one-line result of the last run. */
+    /** When the last fully successful anime backup was made ("2026-12-10 14:30"), and the one-line result of the last run. */
     var lastBackup: String
         get() = gs("last_backup")
         set(v) = ps("last_backup", v)

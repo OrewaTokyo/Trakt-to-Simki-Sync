@@ -132,7 +132,7 @@ object SyncEngine {
         try {
             if (!Discord.configured()) return
             val text = if (r.detail.isEmpty()) r.message else r.message + "\n\n" + r.detail
-            val err = Discord.post(Discord.textEmbed("Cloud backup", text, r.ok))
+            val err = Discord.post(Discord.textEmbed("Anime backup", text, r.ok))
             if (err == null) log("Discord report sent.") else log("Discord report failed: $err")
         } catch (e: Exception) {
             log("Discord report failed: " + (e.message ?: e.toString()))
@@ -166,8 +166,8 @@ object SyncEngine {
     /** Makes the Letterboxd import file from the Trakt history. Reads Trakt only; Simkl is not used. */
     fun startLetterboxd(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("letterboxd", "Letterboxd", onDone)
 
-    /** Saves AniList, MyAnimeList and Trakt data to Google Drive. Reads those services only; Simkl is not used. */
-    fun startCloudBackup(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("cloudbackup", "Cloud backup", onDone)
+    /** Makes the anime backup zip from AniList, MyAnimeList and Trakt data. Reads those services only; Simkl is not used. */
+    fun startCloudBackup(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("cloudbackup", "Anime backup", onDone)
 
     private fun launch(kind: String, source: String, onDone: ((SyncResult) -> Unit)?): Boolean {
         synchronized(lock) {

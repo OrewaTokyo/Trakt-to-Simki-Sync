@@ -6,11 +6,11 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.orewa.traktsimklsync.core.cloudbackup.BackupPlan
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
+import com.orewa.traktsimklsync.data.export.CloudBackupExport
 import com.orewa.traktsimklsync.data.export.LetterboxdExport
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.report.doctor.Check
 import com.orewa.traktsimklsync.ui.Actions
-import com.orewa.traktsimklsync.ui.TAB_SETTINGS
 import com.orewa.traktsimklsync.ui.kit.Kind
 import com.orewa.traktsimklsync.ui.kit.UiKit
 
@@ -34,6 +34,7 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
     private val letterboxdInfo: TextView
     private var letterboxdInfoText = "-"
     private val cloudBtn: Button
+    private val cloudSaveBtn: Button
     private val cloudInfo: TextView
     private var cloudInfoText = "-"
 
@@ -94,21 +95,22 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
         lb.addView(kit.rowOf(letterboxdBtn, letterboxdSaveBtn))
         body.addView(lb, kit.lp(0, 12))
 
-        body.addView(kit.sectionLabel("Cloud backup"))
+        body.addView(kit.sectionLabel("Anime backup"))
         val cb = kit.card()
-        cb.addView(kit.cardTitle("Back up to Google Drive"))
+        cb.addView(kit.cardTitle("Back up AniList, MyAnimeList and Trakt"))
         cb.addView(
             kit.cardText(
-                "Saves your AniList, MyAnimeList and Trakt data as JSON files in your own Google Drive (Anime Backups / date / service). " +
-                    "Every service is only read: nothing is changed on it, and nothing on Drive is ever deleted or overwritten. " +
-                    "Choose what to include and connect Google Drive under Settings > Cloud backup."
+                "Makes one .zip file with your lists as JSON files (AniList, MyAnimeList, Trakt). When it is ready, tap Save and pick where it goes: " +
+                    "choose Google Drive in the file picker to keep it there, no Google keys needed. Every service is only read; nothing is changed on it. " +
+                    "Choose what to include under Settings > Anime backup."
             )
         )
         cloudInfo = kit.text("", 13f, kit.pal.muted, false)
         cloudInfo.setPadding(0, 0, 0, kit.dp(8))
         cb.addView(cloudInfo)
         cloudBtn = kit.btn("Back up now", Kind.PRIMARY) { act.onCloudBackup() }
-        cb.addView(kit.rowOf(cloudBtn, kit.btn("Set up", Kind.TONAL) { act.selectTab(TAB_SETTINGS) }))
+        cloudSaveBtn = kit.btn("Save backup", Kind.TONAL) { act.saveCloudBackup() }
+        cb.addView(kit.rowOf(cloudBtn, cloudSaveBtn))
         body.addView(cb, kit.lp(0, 12))
 
         body.addView(kit.sectionLabel("Memory"))
@@ -160,13 +162,18 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
         kit.enable(letterboxdBtn, !running && traktOn)
         kit.enable(letterboxdSaveBtn, !running && LetterboxdExport.exists())
         val why = BackupPlan.problem()
-        kit.enable(cloudBtn, !running && why == null)
+        kit.enable(cloudBtn, !running)
+        kit.enable(cloudSaveBtn, !running && CloudBackupExport.exists())
         val cloud = if (why != null) {
             why
         } else {
+            val ready = if (CloudBackupExport.exists()) {
+                "Ready to save: " + CloudBackupExport.summary().split("\n")[0] + "\n"
+            } else {
+                ""
+            }
             val last = if (Store.lastBackupMessage.isEmpty()) "No backup made yet." else Store.lastBackupMessage
-            val when0 = if (Store.lastBackup.isEmpty()) "" else "Last good backup: " + Store.lastBackup + ".\n"
-            "Will back up: " + BackupPlan.services().joinToString(", ") + ".\n" + when0 + "Last run: " + last
+            "Will back up: " + BackupPlan.services().joinToString(", ") + ".\n" + ready + "Last run: " + last
         }
         if (cloud != cloudInfoText) {
             cloudInfoText = cloud
