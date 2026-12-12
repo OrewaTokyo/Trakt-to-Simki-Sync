@@ -174,4 +174,43 @@ class RetryShapeTest {
         assertEquals(1, noSpecials.payload.getJSONArray("shows").getJSONObject(0).getJSONArray("seasons").length())
         assertEquals(2, withIds.showItems.getValue("show:5").getJSONArray("seasons").length())
     }
+
+    @Test
+    fun flipSteps_applyTheFormOnTopOfTheOtherNumbering() {
+        val item = sampleItem() // has the TVDB flag
+        val noSpecials = RetryShape.apply("no-specials" + RetryShape.FLIP, item, emptyMap(), false)!!
+        assertFalse(noSpecials.has(RetryShape.FLAG))
+        assertEquals(1, noSpecials.getJSONArray("seasons").length()) // specials dropped too
+        val byTitle = RetryShape.apply("title-year" + RetryShape.FLIP, item, emptyMap(), false)!!
+        assertFalse(byTitle.has("ids"))
+        assertFalse(byTitle.has(RetryShape.FLAG))
+        assertTrue(item.has(RetryShape.FLAG)) // original untouched
+        assertNull(RetryShape.apply("no-specials" + RetryShape.FLIP, item, emptyMap(), true)) // movies have no numbering
+        assertEquals("anime", RetryShape.bucketFor("as-anime" + RetryShape.FLIP, false))
+        assertEquals("shows", RetryShape.bucketFor("title-year" + RetryShape.FLIP, false))
+        assertTrue(RetryShape.label("title-year" + RetryShape.FLIP).endsWith("and the other season numbering"))
+    }
+
+    @Test
+    fun everyFlipStepHasItsPlainStepToo() {
+        for (s in RetryShape.STEPS) {
+            if (s.endsWith(RetryShape.FLIP)) assertTrue(s, RetryShape.STEPS.contains(s.removeSuffix(RetryShape.FLIP)))
+        }
+        assertEquals(RetryShape.STEPS.size, RetryShape.STEPS.toSet().size)
+    }
+
+    @Test
+    fun buildBatch_remembersWhichHistoryIdsBelongToEachEpisode() {
+        val b = buildBatch(
+            plays(
+                onePieceJson(1, "2025-01-01T10:00:00.000Z", 1, 1, null),
+                onePieceJson(2, "2025-02-01T10:00:00.000Z", 1, 1, null), // watched twice
+                onePieceJson(3, "2025-01-01T11:00:00.000Z", 1, 2, null)
+            ),
+            true
+        )
+        val h = b.episodeHist.getValue("show:5")
+        assertEquals(listOf(1L, 2L), h.getValue("1:1"))
+        assertEquals(listOf(3L), h.getValue("1:2"))
+    }
 }

@@ -30,7 +30,7 @@ core/            the sync logic (no Android screens here)
   util/            small helpers: dates, labels
   model/           Play, WatchedTitle, SyncResult
   batch/           building Simkl requests, reading not_found answers
-  retry/           retry forms (RetryShape), the retry steps (RetryLadder), wait times (Cooldown)
+  retry/           retry forms (RetryShape), the retry steps (RetryLadder), the piece-by-piece check (Salvage), wait times (Cooldown)
   engine/          SyncEngine (runs one job at a time), SyncRun, ReadPlan (what to read from Trakt), VerifyRun, LetterboxdRun,
                    CloudBackupRun (the anime backup zip)
   letterboxd/      LetterboxdCsv: Trakt movie plays -> Letterboxd import file
@@ -226,6 +226,14 @@ in your Trakt account's connected apps.
   diagnosed. A title only counts as matched when Simkl answered properly (it must contain an `added` section) and did not list it in
   `not_found`; if a rejected item can't be traced to a title, the other items of that kind in the batch are checked again
   instead of being assumed fine. Turn the whole retry off in Settings if episodes ever land wrong.
+  Some forms are also tried on top of the other season numbering (`+flip` steps: a title can need both, for example
+  "without specials" AND TVDB numbering).
+- **Stubborn titles are checked piece by piece.** One season or episode Simkl can't map (a brand new episode of a
+  long-running anime, say) can get the whole show reported as not found. After every retry form failed, the show is sent
+  again season by season; a season Simkl refuses is cut in half, and so on down to single episodes. The parts Simkl accepts
+  count as sent; only the episodes it really refuses stay in the unmatched list. The log says which ones
+  (for example `One Piece (1999): 1090 of 1100 episodes accepted; Simkl would not take S21E5-9`). A title with no
+  accepted piece in the first two rounds is given up on, and the check uses at most 60 Simkl requests per account and run.
 - **Better reports.** The Discord report lists the titles sent (with episode counts) and the shows fixed by the retry.
   The preview lists every title that would be sent, with the watch-date range.
 - **Verify (Trakt vs Simkl).** Tools > Verify. Reads your Trakt watched movies and shows (2 read-only requests) and checks

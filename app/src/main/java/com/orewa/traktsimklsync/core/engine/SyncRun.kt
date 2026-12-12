@@ -9,6 +9,8 @@ import com.orewa.traktsimklsync.core.model.SyncResult
 import com.orewa.traktsimklsync.core.retry.Cooldown
 import com.orewa.traktsimklsync.core.retry.RetryItem
 import com.orewa.traktsimklsync.core.retry.RetryLadder
+import com.orewa.traktsimklsync.core.retry.Salvage
+import com.orewa.traktsimklsync.core.retry.SalvageResult
 import com.orewa.traktsimklsync.core.retry.RetryTally
 import com.orewa.traktsimklsync.core.retry.UnmatchedMeta
 import com.orewa.traktsimklsync.core.util.nowSec
@@ -479,6 +481,23 @@ internal object SyncRun {
             modes.remove(key)
         }
 
+        /** Some episodes of a title were accepted and some were not: keep the accepted ones as sent. */
+        fun markPartial(key: String, label: String, okHist: List<Long>, badHist: List<Long>) {
+            var wasUnmatched = 0
+            for (h in okHist) if (unmatched.contains(h)) wasUnmatched++
+            synced.addAll(okHist)
+            unmatched.removeAll(okHist)
+            if (wasUnmatched > 0) {
+                val left = (titles[label] ?: 0) - wasUnmatched
+                if (left > 0) titles[label] = left else titles.remove(label)
+            }
+            if (badHist.isNotEmpty()) {
+                markUnmatched(key, label, badHist)
+            } else if (meta.remove(key) != null) {
+                titles.remove(label)
+            }
+        }
+
         fun markFixed(key: String, label: String, hist: List<Long>) {
             var wasUnmatched = false
             for (h in hist) if (unmatched.contains(h)) wasUnmatched = true
@@ -548,7 +567,8 @@ internal object SyncRun {
                         retryItems.add(
                             RetryItem(
                                 key, hist, item, label, b.counts[key] ?: 0,
-                                b.movieItems.containsKey(key), b.episodeIds[key] ?: emptyMap()
+                                b.movieItems.containsKey(key), b.episodeIds[key] ?: emptyMap(),
+                                b.episodeHist[key] ?: emptyMap()
                             )
                         )
                     } else {
@@ -588,6 +608,16 @@ internal object SyncRun {
                 files.saveOverrides(overrides)
                 files.saveRetryModes(modes)
             }
+            // Titles Simkl refuses as a whole in every form: find the seasons / episodes it does accept.
+            var salvage: SalvageResult? = null
+            val stubborn = ArrayList<RetryItem>()
+            if (!outcome.stopped) {
+                for (ri in outcome.failed) if (!ri.isMovie && ri.epHist.isNotEmpty()) stubborn.add(ri)
+                if (stubborn.isNotEmpty()) {
+                    alog(r, "Checking which parts of ${stubborn.size} stubborn title(s) Simkl does accept (season by season, then episode by episode)...")
+                    salvage = Salvage.run(acc, stubborn, tally)
+                }
+            }
             r.movies += tally.movies
             r.episodes += tally.episodes
             val leftNow = tally.left
@@ -602,7 +632,40 @@ internal object SyncRun {
                 r.stoppedEarly = true
                 alog(r, "Stopping early: Simkl's daily request limit is almost used up. Progress is saved.")
             } else {
-                for (ri in outcome.failed) markUnmatched(ri.key, ri.title, ri.hist)
+                val stubbornKeys = HashSet<String>()
+                for (ri in stubborn) stubbornKeys.add(ri.key)
+                for (ri in outcome.failed) if (!stubbornKeys.contains(ri.key)) markUnmatched(ri.key, ri.title, ri.hist)
+                val sv = salvage
+                if (sv != null) {
+                    for (ri in stubborn) {
+                        val ok = sv.matched[ri.key] ?: emptySet<String>()
+                        val bad = sv.failed[ri.key] ?: emptySet<String>()
+                        val okHist = ArrayList<Long>()
+                        val badHist = ArrayList<Long>()
+                        val covered = HashSet<Long>()
+                        for ((ep, ids) in ri.epHist) {
+                            covered.addAll(ids)
+                            if (ok.contains(ep)) okHist.addAll(ids) else if (bad.contains(ep)) badHist.addAll(ids)
+                        }
+                        // Plays without a season/episode of their own, and (when Simkl's limit stopped us) plays not tried.
+                        if (!sv.stopped) for (h in ri.hist) if (!covered.contains(h)) badHist.add(h)
+                        if (okHist.isEmpty() && badHist.isEmpty()) continue
+                        markPartial(ri.key, ri.title, okHist, badHist)
+                        if (okHist.isNotEmpty()) r.sent[ri.title] = (r.sent[ri.title] ?: 0) + ok.size
+                        if (okHist.isNotEmpty() && badHist.isEmpty()) r.rescuedNames.add(ri.title)
+                        val shownOk = ok.size
+                        val total = ri.eps
+                        if (bad.isEmpty()) {
+                            alog(r, "  ${ri.title}: all $shownOk episode(s) accepted piece by piece.")
+                        } else {
+                            alog(r, "  ${ri.title}: $shownOk of $total episode(s) accepted; Simkl would not take " + Salvage.rangesText(bad))
+                        }
+                    }
+                    if (sv.stopped) {
+                        r.stoppedEarly = true
+                        alog(r, "Stopping early: Simkl's daily request limit is almost used up. Progress is saved.")
+                    }
+                }
             }
             commit()
             files.saveRetryModes(modes)

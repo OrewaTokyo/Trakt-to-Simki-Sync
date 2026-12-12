@@ -19,7 +19,9 @@ class RetryItem(
     val title: String,
     val eps: Int,
     val isMovie: Boolean,
-    val epIds: Map<String, String>
+    val epIds: Map<String, String>,
+    /** "season:number" -> Trakt history ids of the plays of that episode (used to keep the parts that do match). */
+    val epHist: Map<String, List<Long>> = emptyMap()
 )
 
 /** One item reshaped for a retry step, and the request list it goes in ("movies", "shows" or "anime"). */
@@ -55,8 +57,9 @@ object RetryLadder {
         for (step in RetryShape.STEPS) {
             if (pending.isEmpty() || stopped) break
             val attempts = ArrayList<Attempt>()
+            val flip = step.endsWith(RetryShape.FLIP)
             for (ri in pending) {
-                if (modes[ri.key] == step) continue // the normal send already used this form
+                if (!flip && modes[ri.key] == step) continue // the normal send already used this form
                 val shaped = RetryShape.apply(step, ri.item, ri.epIds, ri.isMovie) ?: continue
                 attempts.add(Attempt(ri, shaped, RetryShape.bucketFor(step, ri.isMovie)))
             }
@@ -75,6 +78,10 @@ object RetryLadder {
                 if (step == "other-numbering") {
                     if (overrides.contains(ri.key)) overrides.remove(ri.key) else overrides.add(ri.key)
                     modes.remove(ri.key)
+                } else if (flip) {
+                    // The other numbering AND this form: remember both for the next syncs.
+                    if (overrides.contains(ri.key)) overrides.remove(ri.key) else overrides.add(ri.key)
+                    modes[ri.key] = step.removeSuffix(RetryShape.FLIP)
                 } else {
                     modes[ri.key] = step
                 }

@@ -30,7 +30,9 @@ class Batch(
     /** movie item key -> the base JSON item. */
     val movieItems: Map<String, JSONObject>,
     /** show item key -> "season:number" -> TVDB episode id. */
-    val episodeIds: Map<String, Map<String, String>>
+    val episodeIds: Map<String, Map<String, String>>,
+    /** show item key -> "season:number" -> Trakt history ids of the plays of that episode. */
+    val episodeHist: Map<String, Map<String, List<Long>>> = emptyMap()
 )
 
 private class MovieRec(val play: Play, var watchedAt: String) {
@@ -40,6 +42,7 @@ private class MovieRec(val play: Play, var watchedAt: String) {
 private class ShowRec(val first: Play) {
     val eps = HashMap<Pair<Int, Int>, String>()
     val epIds = HashMap<String, String>()
+    val epHist = HashMap<String, ArrayList<Long>>()
     val hist = ArrayList<Long>()
 }
 
@@ -78,6 +81,13 @@ fun buildBatch(
                 shows[p.key] = rec
             }
             rec.hist.add(p.id)
+            val epKey = "${p.season}:${p.number}"
+            var eh = rec.epHist[epKey]
+            if (eh == null) {
+                eh = ArrayList<Long>()
+                rec.epHist[epKey] = eh
+            }
+            eh.add(p.id)
             val k = Pair(p.season, p.number)
             val old = rec.eps[k]
             if (old == null || p.watchedAt < old) rec.eps[k] = p.watchedAt
@@ -95,6 +105,7 @@ fun buildBatch(
     val showItems = HashMap<String, JSONObject>()
     val movieItems = HashMap<String, JSONObject>()
     val episodeIds = HashMap<String, Map<String, String>>()
+    val episodeHist = HashMap<String, Map<String, List<Long>>>()
     val counts = HashMap<String, Int>()
     var episodeTotal = 0
     val buckets = LinkedHashMap<String, JSONArray>()
@@ -190,6 +201,7 @@ fun buildBatch(
         put(bucket, toSend)
         showItems[key] = o
         episodeIds[key] = r.epIds
+        episodeHist[key] = r.epHist
         counts[key] = showEps
         histByKey[key] = r.hist
         titles[key] = p.label
@@ -209,6 +221,6 @@ fun buildBatch(
     for ((t, k) in titleSeen) if (!titleAmbiguous.contains(t)) titleIndex[t] = k
     return Batch(
         payload, index, titleIndex, histByKey, movies.size, episodeTotal, samples, titles, showItems, counts,
-        movieItems, episodeIds
+        movieItems, episodeIds, episodeHist
     )
 }

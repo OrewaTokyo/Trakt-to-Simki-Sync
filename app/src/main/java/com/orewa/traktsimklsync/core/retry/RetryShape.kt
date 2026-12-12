@@ -10,15 +10,27 @@ import org.json.JSONObject
  *
  * Step names (also stored as the "mode" that worked, so later syncs send that form first):
  *  episode-ids, other-numbering (kept as a separate list, not a mode), no-specials, as-anime,
- *  only-imdb, only-tvdb, only-tmdb, title-year, anime-movie.
+ *  only-imdb, only-tvdb, only-tmdb, title-year, anime-movie; and "<step>+flip" (see [FLIP]). A "+flip" step that
+ *  worked is remembered as the plain step plus a numbering override.
  */
 object RetryShape {
     const val FLAG = "use_tvdb_anime_seasons"
 
-    /** All steps in the order they are tried. */
+    /** Suffix of a step that is also sent with the other season numbering (the step's form AND the flag flipped). */
+    const val FLIP = "+flip"
+
+    /**
+     * All steps in the order they are tried. A step ending in "+flip" is the same reshaping on top of the other
+     * season numbering: a title can need BOTH (for example: specials dropped AND TVDB numbering), and trying one
+     * change at a time never reached that combination.
+     */
     val STEPS = listOf(
-        "episode-ids", "other-numbering", "no-specials", "as-anime",
-        "only-imdb", "only-tvdb", "only-tmdb", "title-year", "anime-movie"
+        "episode-ids", "other-numbering",
+        "no-specials", "no-specials" + FLIP,
+        "as-anime", "as-anime" + FLIP,
+        "only-imdb", "only-tvdb", "only-tmdb",
+        "title-year", "title-year" + FLIP,
+        "anime-movie"
     )
 
     /** Same item with the other season numbering: TVDB-style (flag on) <-> AniDB flat (flag off). */
@@ -123,6 +135,10 @@ object RetryShape {
 
     /** The item reshaped for [step], or null when that step does not apply to it. */
     fun apply(step: String, item: JSONObject, epIds: Map<String, String>, isMovie: Boolean): JSONObject? {
+        if (step.endsWith(FLIP)) {
+            if (isMovie) return null
+            return apply(step.removeSuffix(FLIP), flipped(item), epIds, isMovie)
+        }
         return when (step) {
             "episode-ids" -> if (isMovie) null else withEpisodeIds(item, epIds)
             "other-numbering" -> if (isMovie) null else flipped(item)
@@ -138,12 +154,18 @@ object RetryShape {
     }
 
     /** Which request list the reshaped item goes in: "movies", "shows" or "anime". */
-    fun bucketFor(step: String, isMovie: Boolean): String {
+    fun bucketFor(stepName: String, isMovie: Boolean): String {
+        val step = stepName.removeSuffix(FLIP)
         if (step == "as-anime" || step == "anime-movie") return "anime"
         return if (isMovie) "movies" else "shows"
     }
 
-    fun label(step: String): String = when (step) {
+    fun label(stepName: String): String {
+        if (stepName.endsWith(FLIP)) return label(stepName.removeSuffix(FLIP)) + " and the other season numbering"
+        return labelOf(stepName)
+    }
+
+    private fun labelOf(step: String): String = when (step) {
         "episode-ids" -> "with Trakt's TVDB episode ids"
         "other-numbering" -> "with the other season numbering"
         "no-specials" -> "without specials (season 0)"

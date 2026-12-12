@@ -15,7 +15,7 @@ class Failed(
     val untracedKinds: Set<String> = emptySet()
 )
 
-private fun lookup(ids: JSONObject?, kind: String, index: Map<String, String>): String? {
+internal fun lookup(ids: JSONObject?, kind: String, index: Map<String, String>): String? {
     if (ids == null) return null
     val other = if (kind == "movie") "show" else "movie"
     val names = ArrayList<String>()
