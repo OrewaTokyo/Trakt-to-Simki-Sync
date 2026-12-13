@@ -17,7 +17,16 @@ Five tabs along the bottom (with icons):
   deep check) and the history of every run (sync, auto-sync, preview, verify, repair) with its result, time, requests and
   duration. Tap a run for its details. *Export CSV* saves the whole history; *Clear history* resets it. Every HTTP attempt is
   counted, retries included, because the services count them too; the counters keep 90 days and the history the latest 300 runs.
-- **Log**: the activity log of the current or last run, shown in a list (fast even when it is long), colour-coded, with an *All / Problems only* switch and Copy / Share.
+  **With two or more Simkl accounts a tab row on top (All | account 1 | account 2 ...) gives each account its own dashboard:** its
+  Simkl requests against its own plan's allowance, its requests per day, the movies and episodes it got, its success rate, its
+  health (connection, requests left, plays remembered, unmatched titles, gaps, last result, next deep check) and only the runs
+  it took part in (with its own result and request count). *All* adds everything up and shows one line per account in every run.
+  Per-account history starts with the first sync after this update.
+- **Log**: the activity log of the current or last run, shown in a list (fast even when it is long) and colour-coded. On top
+  a **summary card** (the running job with its progress, or the last run: result, added, time, requests and one line per Simkl
+  account), **filter chips** (*All*, one per Simkl account, *Problems*), a **search box**, and with several accounts a
+  **Sections** switch that groups the lines under *General* and one heading per account (every line keeps its account name,
+  so the interleaved lines of accounts sent at the same time stay readable). Copy and Share give the whole log.
 - **Tools**: Doctor, Verify / Fix gaps, unmatched titles, the Letterboxd file, **Anime backup** (make the backup zip, then save it), sync memory (re-read / forget), backup and restore, diagnostics.
 - **Settings**: accounts and API keys, sync options (including how often the deep check runs), **Anime backup** (AniList / MyAnimeList names, what to include), the Discord report, and an About card.
 
@@ -99,7 +108,8 @@ A debug-signed and a release-signed build can't update each other - uninstall fi
 ## Several Simkl accounts
 
 Add as many Simkl accounts as you like (Settings > Simkl accounts). One **Sync** reads Trakt **once** and sends what is
-new to **every connected account**, one after another.
+new to **every connected account**, **at the same time** (*Settings > Sync options > Send to all Simkl accounts at the same
+time*, on by default; turn it off to send one account after the other).
 
 - Every account has its **own Client ID, login, plan and daily allowance** (the Dashboard adds the allowances up).
 - Every account has its **own sync memory** (plays sent, unmatched titles, how far Trakt was read). An account you add
@@ -202,6 +212,23 @@ in your Trakt account's connected apps.
   Untick it if anime episodes land on the wrong numbers.
 - Titles Simkl can't match are listed in the log. They are not re-sent every sync: each waits 3 days, then 7, then 14 before the next try (and new plays of such a title are held back meanwhile). *Tools > Retry them now* skips the wait.
 - Keep the app open until the log says Done. If interrupted, the next sync carries on.
+
+### Engine: faster, fewer requests, more reliable
+
+- **Faster:** accounts are sent to at the same time, each on its own thread with its own pace (Simkl allows 1 write a second *per
+  user*, so two accounts no longer wait for each other). The pace is adaptive: it slows down when Simkl pushes back (429/412)
+  and speeds up again after 25 clean answers. Stop works on every thread at once.
+- **Fewer Simkl requests:**
+  - A retry step that would need several requests (more than 600 episodes in all) first asks Simkl about every big title with
+    **one episode each, in one request**, and sends in full only the titles Simkl knows in that form. Titles that fail a form no
+    longer cost a request per 600 episodes for every step.
+  - When a Simkl account has fewer than 40 requests left today, the extra retry steps wait for tomorrow so new plays can still be sent.
+  - Unmatched titles keep their 3 / 7 / 14 day wait, and the piece-by-piece check is capped at 60 requests per account and run.
+- **More reliable:**
+  - A short connection problem while sending is retried (up to twice, 10 s apart) and carries on with what is not sent yet.
+  - If the app or Android ends a sync or repair before it finished, the next start says so (Sync tab, log and run history,
+    *Interrupted*) and carries on: every batch is saved as soon as Simkl has answered it.
+  - One account failing never stops the others.
 
 ## Features
 

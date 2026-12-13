@@ -2,6 +2,7 @@ package com.orewa.traktsimklsync.core.engine
 
 import com.orewa.traktsimklsync.core.model.SyncResult
 import com.orewa.traktsimklsync.core.util.nowStamp
+import com.orewa.traktsimklsync.data.store.AccountRun
 import com.orewa.traktsimklsync.data.store.RunLog
 import com.orewa.traktsimklsync.data.store.RunRecord
 import com.orewa.traktsimklsync.data.store.StateFiles
@@ -63,7 +64,23 @@ object SyncEngine {
         for (l in listeners) l()
     }
 
-    fun log(msg: String) {
+    /** The Simkl account the calling thread is working for: its log lines are tagged "[name]". */
+    private val tag = ThreadLocal<String?>()
+
+    /** Everything logged on this thread inside [block] gets the account [label] as a tag (null = no tag). */
+    fun <T> withTag(label: String?, block: () -> T): T {
+        val old = tag.get()
+        tag.set(label)
+        try {
+            return block()
+        } finally {
+            tag.set(old)
+        }
+    }
+
+    fun log(raw: String) {
+        val label = tag.get()
+        val msg = if (label != null && !raw.startsWith("[")) "[$label] $raw" else raw
         val t = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         synchronized(lock) {
             lines.add("$t  $msg")
@@ -119,7 +136,14 @@ object SyncEngine {
                     message = r.message, movies = if (sent) r.movies else 0, episodes = if (sent) r.episodes else 0,
                     read = r.read, toSend = r.toSend, unmatched = r.unmatched.size, rescued = r.rescued.size,
                     traktReads = Guard.traktReads.get(), simklWrites = Simkl.posts.get(),
-                    seconds = ((System.currentTimeMillis() - startedMs) / 1000L).toInt(), mode = Diag.mode
+                    seconds = ((System.currentTimeMillis() - startedMs) / 1000L).toInt(), mode = Diag.mode,
+                    accounts = if (sent) {
+                        r.accounts.filter { it.id.isNotEmpty() }.map {
+                            AccountRun(it.id, it.label, it.ok, it.movies, it.episodes, it.simkl, it.message)
+                        }
+                    } else {
+                        emptyList()
+                    }
                 )
             )
             Usage.flush()
@@ -169,6 +193,26 @@ object SyncEngine {
     /** Makes the anime backup zip from AniList, MyAnimeList and Trakt data. Reads those services only; Simkl is not used. */
     fun startCloudBackup(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("cloudbackup", "Anime backup", onDone)
 
+    /** If the last sync/repair never finished (the app or Android stopped it), say so in the history and the log. */
+    private fun noteInterruptedRun() {
+        val prev = Store.interruptedRun
+        if (prev.isEmpty()) return
+        Store.interruptedRun = ""
+        try {
+            RunLog.append(
+                RunRecord(
+                    at = System.currentTimeMillis(), kind = prev, source = "Interrupted", ok = false, stopped = true,
+                    message = "Interrupted: the app or Android ended it before it finished. Nothing was lost.",
+                    movies = 0, episodes = 0, read = 0, toSend = 0, unmatched = 0, rescued = 0, traktReads = 0,
+                    simklWrites = 0, seconds = 0, mode = ""
+                )
+            )
+        } catch (e: Exception) {
+            // the history is a convenience
+        }
+        log("The last $prev did not finish (the app or Android ended it). Continuing: everything already sent is remembered.")
+    }
+
     private fun launch(kind: String, source: String, onDone: ((SyncResult) -> Unit)?): Boolean {
         synchronized(lock) {
             if (running) return false
@@ -178,6 +222,11 @@ object SyncEngine {
             runKind = kind
             lines.clear()
             logVersion++
+        }
+        val marked = kind == "sync" || kind == "repair"
+        if (marked) {
+            noteInterruptedRun()
+            Store.interruptedRun = kind
         }
         Thread {
             Cancel.worker = Thread.currentThread()
@@ -222,6 +271,8 @@ object SyncEngine {
                     Store.lastBackupMessage = if (result.ok) result.message else "Failed: " + result.message
                 }
             } finally {
+                // Only a run that really ended clears the marker; a killed app leaves it behind.
+                if (marked) Store.interruptedRun = ""
                 running = false
                 cancelRequested = false
                 Cancel.worker = null

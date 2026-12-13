@@ -20,6 +20,7 @@ import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.IdSet
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.net.auth.AccountCheck
+import com.orewa.traktsimklsync.net.http.Cancel
 import com.orewa.traktsimklsync.net.http.Guard
 import com.orewa.traktsimklsync.net.http.StopRequested
 import com.orewa.traktsimklsync.net.http.SyncError
@@ -27,6 +28,8 @@ import com.orewa.traktsimklsync.net.simkl.Simkl
 import com.orewa.traktsimklsync.net.trakt.HistoryRead
 import com.orewa.traktsimklsync.net.trakt.Trakt
 import com.orewa.traktsimklsync.report.diag.Diag
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The sync itself: read Trakt ONCE, then send what is new to EVERY Simkl account, remembering for each account
@@ -50,6 +53,14 @@ internal object SyncRun {
         m.entries.sortedByDescending { it.value }.map { Pair(it.key, it.value) }
 
     class Picked(val fresh: List<Play>, val newlyHeld: List<Play>, val held: Int)
+
+    /** Batches finished by all accounts together (accounts may be sent to at the same time). */
+    private val progressCounter = AtomicInteger(0)
+
+    private fun bump(r: AccRun) {
+        r.batchesDone++
+        SyncEngine.progressDone = progressCounter.incrementAndGet()
+    }
 
     /**
      * Which plays to send. Plays already sent are skipped. Plays of a title Simkl could not match are held back
@@ -118,6 +129,7 @@ internal object SyncRun {
         var transient = false
         var message = ""
         var finished = false
+        var batchesDone = 0
     }
 
     private fun mergeCounts(into: MutableMap<String, Int>, from: Map<String, Int>) {
@@ -137,7 +149,7 @@ internal object SyncRun {
             throw SyncError("Add at least one Simkl account first (Settings > Simkl accounts).")
         }
         Guard.traktReads.set(0)
-        Simkl.posts.set(0)
+        Simkl.resetPosts()
         SyncEngine.progressDone = 0
         SyncEngine.progressTotal = 0
         log("Trakt is read-only here: this app can only read your watch history.")
@@ -157,7 +169,7 @@ internal object SyncRun {
             } else if (acc.unreadable) {
                 val m = "The saved login of '$name' can't be read on this phone any more. Open Settings and tap Reconnect on it."
                 log("ERROR: $m")
-                early.add(AccountResult(name, false, m))
+                early.add(AccountResult(name, false, m, id = acc.id))
                 reasons.add(m)
             } else if (auto && acc.traktCursor.isEmpty()) {
                 log("$name: waits for its first manual sync, skipped.")
@@ -241,7 +253,7 @@ internal object SyncRun {
                 Store.lastEpisodes = 0L
             }
             logRequests()
-            for (r in runs) results.add(AccountResult(r.acc.label, true, "Nothing new on Trakt since the last sync.", nothingNew = true))
+            for (r in runs) results.add(AccountResult(r.acc.label, true, "Nothing new on Trakt since the last sync.", nothingNew = true, id = r.acc.id))
             val ok = early.isEmpty()
             return SyncResult(
                 ok, if (ok) "Nothing new on Trakt since the last sync." else early[0].message, 0, 0,
@@ -251,7 +263,7 @@ internal object SyncRun {
         for (r in runs) {
             if (r.nothingNew) {
                 alog(r, "Nothing new on Trakt since the last sync.")
-                results.add(AccountResult(r.acc.label, true, "Nothing new on Trakt since the last sync.", nothingNew = true))
+                results.add(AccountResult(r.acc.label, true, "Nothing new on Trakt since the last sync.", nothingNew = true, id = r.acc.id))
                 if (!dryRun) {
                     r.acc.lastSync = nowStamp()
                     r.acc.lastMovies = 0L
@@ -346,29 +358,78 @@ internal object SyncRun {
         Diag.playsRead = read.plays.size
         Diag.playsSent = active.sumOf { it.picked.fresh.size }
 
-        // ---- Step 3 and 4: send to each account, one after another (Simkl allows 1 write per second) ----
+        // ---- Step 3 and 4: send to every account. Each account has its own Simkl limits (1 write a second, a daily
+        // allowance), so with more than one account they are sent to at the same time unless that is turned off. ----
         var totalBatches = 0
         for (r in active) totalBatches += (r.picked.fresh.size + CHUNK - 1) / CHUNK
         SyncEngine.progressTotal = totalBatches
-        var progressBase = 0
-        for (r in active) {
-            SyncEngine.checkStop()
+        progressCounter.set(0)
+
+        /** Sends to ONE account. An error is kept on the account; Stop is passed on to the caller. */
+        fun sendOne(r: AccRun) {
             val batches = (r.picked.fresh.size + CHUNK - 1) / CHUNK
-            try {
-                sendToAccount(r, dryRun, isRepair, now, stamp, progressBase, ::alog)
-            } catch (e: StopRequested) {
-                throw e
-            } catch (e: SyncError) {
-                r.failure = e.message ?: "Unknown error"
-                r.transient = e.transient
-                alog(r, "ERROR: ${r.failure}")
-            } catch (e: Exception) {
-                r.failure = e.toString()
-                alog(r, "ERROR: $e")
-                Diag.error("run", e)
+            var attempt = 0
+            while (true) {
+                SyncEngine.checkStop()
+                try {
+                    SyncEngine.withTag(if (multi) r.acc.label else null) {
+                        sendToAccount(r, dryRun, isRepair, now, stamp, ::alog)
+                    }
+                    break
+                } catch (e: StopRequested) {
+                    throw e
+                } catch (e: SyncError) {
+                    if (e.transient && attempt < 2 && !dryRun) {
+                        // A short connection problem: wait, then carry on with what is not sent yet.
+                        attempt++
+                        alog(r, "Connection problem (${e.message}). Trying again in 10 seconds; what was already sent is saved.")
+                        Cancel.sleep(10000L)
+                        r.picked = Picked(
+                            r.picked.fresh.filter { !r.synced.contains(it.id) && !r.unmatched.contains(it.id) },
+                            r.picked.newlyHeld, r.picked.held
+                        )
+                        continue
+                    }
+                    r.failure = e.message ?: "Unknown error"
+                    r.transient = e.transient
+                    alog(r, "ERROR: ${r.failure}")
+                    break
+                } catch (e: Exception) {
+                    r.failure = e.toString()
+                    alog(r, "ERROR: $e")
+                    Diag.error("run", e)
+                    break
+                }
             }
-            progressBase += batches
-            SyncEngine.progressDone = progressBase
+            val left = batches - r.batchesDone
+            if (left > 0) SyncEngine.progressDone = progressCounter.addAndGet(left)
+        }
+
+        if (Store.parallelAccounts && active.size > 1 && !dryRun) {
+            log("Sending to ${active.size} Simkl accounts at the same time (each account has its own Simkl limits).")
+            val stopHit = AtomicBoolean(false)
+            val threads = ArrayList<Thread>()
+            for (r in active) {
+                val t = Thread({
+                    val me = Thread.currentThread()
+                    Cancel.addHelper(me)
+                    try {
+                        sendOne(r)
+                    } catch (e: StopRequested) {
+                        stopHit.set(true)
+                    } catch (e: Exception) {
+                        r.failure = e.toString()
+                    } finally {
+                        Cancel.removeHelper(me)
+                    }
+                }, "sync-" + r.acc.label)
+                threads.add(t)
+                t.start()
+            }
+            for (t in threads) t.join()
+            if (stopHit.get()) throw StopRequested()
+        } else {
+            for (r in active) sendOne(r)
         }
 
         // ---- wrap up ----
@@ -390,7 +451,7 @@ internal object SyncRun {
                 // Whatever was sent before the failure is saved and still counted.
                 movies += r.movies
                 episodes += r.episodes
-                results.add(AccountResult(r.acc.label, false, r.failure ?: "Failed", r.movies, r.episodes, simklLeft = r.lastLeft))
+                results.add(AccountResult(r.acc.label, false, r.failure ?: "Failed", r.movies, r.episodes, simklLeft = r.lastLeft, id = r.acc.id, simkl = Simkl.postsFor(r.acc.id)))
                 if (r.transient) anyTransient = true
                 if (!dryRun && !isRepair) r.acc.lastMessage = "Failed: " + r.failure
                 continue
@@ -410,7 +471,7 @@ internal object SyncRun {
             results.add(
                 AccountResult(
                     r.acc.label, true, r.message, r.movies, r.episodes, simklLeft = left,
-                    nothingNew = fresh.isEmpty()
+                    nothingNew = fresh.isEmpty(), id = r.acc.id, simkl = Simkl.postsFor(r.acc.id)
                 )
             )
         }
@@ -445,7 +506,6 @@ internal object SyncRun {
         isRepair: Boolean,
         now: Long,
         stamp: String,
-        progressBase: Int,
         alog: (AccRun, String) -> Unit
     ) {
         val acc = r.acc
@@ -521,11 +581,11 @@ internal object SyncRun {
                 }
                 r.movies += b.movies
                 r.episodes += b.episodes
-                SyncEngine.progressDone = progressBase + n
+                bump(r)
                 continue
             }
             if (b.movies + b.episodes == 0) {
-                SyncEngine.progressDone = progressBase + n
+                bump(r)
                 continue
             }
             val sendStart = System.currentTimeMillis()
@@ -580,7 +640,7 @@ internal object SyncRun {
                 }
             }
             commit()
-            SyncEngine.progressDone = progressBase + n
+            bump(r)
             val left = resp.header("x-ratelimit-remaining")?.toIntOrNull()
             if (left != null) r.lastLeft = left
             alog(
@@ -595,8 +655,14 @@ internal object SyncRun {
             }
         }
 
-        // Titles Simkl could not match get more tries, each one a form the Simkl docs describe.
-        if (!dryRun && !r.stoppedEarly && retryItems.isNotEmpty()) {
+        // Titles Simkl could not match get more tries, each one a form the Simkl docs describe. When the day's allowance
+        // is nearly used up the extra tries wait for tomorrow, so new plays can still be sent.
+        val lowQuota = (r.lastLeft ?: Int.MAX_VALUE) < 40
+        if (!dryRun && !r.stoppedEarly && retryItems.isNotEmpty() && lowQuota) {
+            alog(r, "Only ${r.lastLeft} Simkl requests are left today, so the retry steps for ${retryItems.size} title(s) wait for tomorrow.")
+            for (ri in retryItems) markUnmatched(ri.key, ri.title, ri.hist)
+            commit()
+        } else if (!dryRun && !r.stoppedEarly && retryItems.isNotEmpty()) {
             alog(r, "Retrying ${retryItems.size} unmatched title(s) in other forms Simkl accepts...")
             val tally = RetryTally()
             val outcome = try {

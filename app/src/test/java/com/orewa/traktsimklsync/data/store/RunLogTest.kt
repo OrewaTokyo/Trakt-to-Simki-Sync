@@ -81,4 +81,21 @@ class RunLogTest {
         assertTrue(RunRecord(1L, "sync", "Auto-sync", true, false, "", 0, 0, 0, 0, 0, 0, 1, 0, 1, "").nothingNew)
         assertFalse(rec(1L).nothingNew)
     }
+
+    @Test
+    fun perAccountResultsRoundTrip() {
+        val accounts = listOf(
+            AccountRun("a1", "Simkl 1", true, 3, 40, 12, "ok"),
+            AccountRun("a2", "Simkl 2", false, 0, 0, 5, "login \"expired\"")
+        )
+        val r = RunRecord(5L, "sync", "Manual", false, false, "x", 3, 40, 10, 3, 1, 0, 4, 17, 6, "incremental", accounts)
+        val back = RunLog.fromJson(RunLog.toJson(r))!!
+        assertEquals(2, back.accounts.size)
+        assertEquals("a1", back.accounts[0].id)
+        assertEquals(40, back.accounts[0].episodes)
+        assertEquals(12, back.accounts[0].simkl)
+        assertFalse(back.accounts[1].ok)
+        assertEquals("login \"expired\"", back.accounts[1].message)
+        assertTrue(RunLog.fromJson(RunLog.toJson(rec(6L)))!!.accounts.isEmpty())
+    }
 }

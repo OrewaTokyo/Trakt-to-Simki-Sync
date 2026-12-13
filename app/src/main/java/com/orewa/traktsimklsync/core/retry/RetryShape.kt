@@ -33,6 +33,41 @@ object RetryShape {
         "anime-movie"
     )
 
+    /**
+     * The item cut down to ONE episode (the first regular one; specials only if there is nothing else): a cheap way to
+     * ask Simkl "do you know this show in this form?" before sending a huge item. Null when the item has no episodes.
+     */
+    fun probeOf(item: JSONObject): JSONObject? {
+        val seasons = item.optJSONArray("seasons") ?: return null
+        var best: JSONObject? = null
+        var bestNumber = Int.MAX_VALUE
+        for (i in 0 until seasons.length()) {
+            val s = seasons.optJSONObject(i) ?: continue
+            val eps = s.optJSONArray("episodes")
+            if (eps == null || eps.length() == 0) continue
+            val n = s.optInt("number", -1)
+            // regular seasons first (1, 2, ...), the specials season 0 last
+            val rank = if (n == 0) Int.MAX_VALUE - 1 else n
+            if (best == null || rank < bestNumber) {
+                best = s
+                bestNumber = rank
+            }
+        }
+        val season = best ?: return null
+        val first = season.optJSONArray("episodes")?.optJSONObject(0) ?: return null
+        val out = JSONObject()
+        val keys = item.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k != "seasons") out.put(k, item.get(k))
+        }
+        val so = JSONObject()
+        so.put("number", season.optInt("number", 1))
+        so.put("episodes", JSONArray().put(first))
+        out.put("seasons", JSONArray().put(so))
+        return out
+    }
+
     /** Same item with the other season numbering: TVDB-style (flag on) <-> AniDB flat (flag off). */
     fun flipped(item: JSONObject): JSONObject {
         val c = copy(item)

@@ -146,6 +146,21 @@ object Store {
         get() = gb("discord_idle", false)
         set(v) = pb("discord_idle", v)
 
+    /** Send to every Simkl account at the same time (each has its own Simkl limits). */
+    var parallelAccounts: Boolean
+        get() = gb("parallel_accounts", true)
+        set(v) = pb("parallel_accounts", v)
+
+    /**
+     * Which kind of run was started and has not finished ("sync" / "repair"), or "". Written straight to disk, so when
+     * Android or the user kills the app mid-run it is still there next time and the next run says so.
+     */
+    var interruptedRun: String
+        get() = gs("interrupted_run")
+        set(v) {
+            p.edit().putString("interrupted_run", v).commit()
+        }
+
     /** Retry unmatched titles in other forms Simkl accepts. */
     var rescueAnime: Boolean
         get() = gb("rescue_anime", true)

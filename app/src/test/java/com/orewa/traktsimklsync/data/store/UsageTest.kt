@@ -68,4 +68,26 @@ class UsageTest {
         val text = File(dir, "usage_daily.txt").readText()
         assertTrue(text.lines().any { it.startsWith("2031-06-10\t0\t1\t0\t0") })
     }
+
+    @Test
+    fun simklRequestsInsideForAccountAreAlsoCountedPerAccount() {
+        val day = Usage.dayKey(System.currentTimeMillis() + 40 * DAY + 1000L)
+        val at = System.currentTimeMillis() + 40 * DAY + 1000L
+        Usage.forAccount("acc-a") {
+            Usage.hit("https://api.simkl.com/sync/history", 200, at)
+            Usage.hit("https://api.simkl.com/sync/history", 500, at)
+        }
+        Usage.forAccount("acc-b") { Usage.hit("https://api.simkl.com/sync/history", 200, at) }
+        Usage.hit("https://api.simkl.com/oauth/pin", 200, at) // outside forAccount: only the total
+        Usage.hit("https://api.trakt.tv/sync/history", 200, at) // Trakt is never per account
+        val a = Usage.snapshotAccount("acc-a", 1, at)[0]
+        val b = Usage.snapshotAccount("acc-b", 1, at)[0]
+        assertEquals(day, a.date)
+        assertEquals(2, a.simkl)
+        assertEquals(1, a.failed)
+        assertEquals(0, a.trakt)
+        assertEquals(1, b.simkl)
+        assertEquals(0, Usage.snapshotAccount("nobody", 1, at)[0].simkl)
+        assertTrue(Usage.snapshot(1, at)[0].simkl >= 4)
+    }
 }

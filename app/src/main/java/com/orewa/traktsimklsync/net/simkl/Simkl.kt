@@ -4,12 +4,14 @@ import com.orewa.traktsimklsync.core.util.jstr
 import com.orewa.traktsimklsync.core.util.nowSec
 import com.orewa.traktsimklsync.data.accounts.SimklAccount
 import com.orewa.traktsimklsync.data.store.Store
+import com.orewa.traktsimklsync.data.store.Usage
 import com.orewa.traktsimklsync.net.http.Cancel
 import com.orewa.traktsimklsync.net.http.Net
 import com.orewa.traktsimklsync.net.http.Resp
 import com.orewa.traktsimklsync.net.http.SyncError
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -19,13 +21,40 @@ import java.util.concurrent.atomic.AtomicInteger
 object Simkl {
     const val BASE = "https://api.simkl.com"
 
-    /** Simkl allows 1 write (POST) per second; going over triggers a throttling block. */
+    /**
+     * Simkl allows 1 write (POST) per second per user; going over triggers a throttling block. Every account has its
+     * own pace, so two accounts can be sent to at the same time. The gap grows when Simkl pushes back and shrinks again
+     * after a run of clean answers.
+     */
     private const val MIN_POST_GAP_MS = 1100L
-    private val postLock = Any()
-    private var lastPostMs = 0L
+    private const val MAX_POST_GAP_MS = 3000L
 
-    /** Write requests sent in the current sync. */
+    private class Pace {
+        @Volatile var lastMs = 0L
+        @Volatile var gap = MIN_POST_GAP_MS
+        @Volatile var clean = 0
+    }
+
+    private val paces = ConcurrentHashMap<String, Pace>()
+    private fun paceOf(acc: SimklAccount): Pace = paces.getOrPut(acc.id) { Pace() }
+
+    /** Write requests sent in the current sync (all accounts), and per account. */
     val posts = AtomicInteger(0)
+    private val accPosts = ConcurrentHashMap<String, AtomicInteger>()
+
+    /** Starts the request counters of a new run. */
+    fun resetPosts() {
+        posts.set(0)
+        accPosts.clear()
+    }
+
+    /** Write requests this account got in the current run. */
+    fun postsFor(accountId: String): Int = accPosts[accountId]?.get() ?: 0
+
+    private fun counted(acc: SimklAccount) {
+        posts.incrementAndGet()
+        accPosts.getOrPut(acc.id) { AtomicInteger(0) }.incrementAndGet()
+    }
 
     fun saveTokens(acc: SimklAccount, o: JSONObject) {
         val refresh = if (o.isNull("refresh_token")) "" else o.getString("refresh_token")
@@ -51,14 +80,16 @@ object Simkl {
             if (!force && exp > nowSec()) return@synchronized access
             throw SyncError("The Simkl login of '$name' expired. Open Settings and tap Reconnect on it.")
         }
-        val r = Net.call(
-            "POST", "$BASE/oauth2/token",
-            formBody = Net.form(
-                "grant_type" to "refresh_token",
-                "client_id" to acc.clientId,
-                "refresh_token" to refresh
+        val r = Usage.forAccount(acc.id) {
+            Net.call(
+                "POST", "$BASE/oauth2/token",
+                formBody = Net.form(
+                    "grant_type" to "refresh_token",
+                    "client_id" to acc.clientId,
+                    "refresh_token" to refresh
+                )
             )
-        )
+        }
         val o = r.obj()
         if (r.status != 200 || o == null || !o.has("access_token")) {
             throw SyncError("The Simkl login of '$name' could not be renewed (${r.status}). Open Settings and tap Reconnect on it.")
@@ -76,11 +107,27 @@ object Simkl {
         }
     }
 
-    private fun pace() {
-        synchronized(postLock) {
-            val gap = MIN_POST_GAP_MS - (System.currentTimeMillis() - lastPostMs)
+    private fun pace(acc: SimklAccount) {
+        val p = paceOf(acc)
+        synchronized(p) {
+            val gap = p.gap - (System.currentTimeMillis() - p.lastMs)
             if (gap > 0L) Cancel.sleep(gap)
-            lastPostMs = System.currentTimeMillis()
+            p.lastMs = System.currentTimeMillis()
+        }
+    }
+
+    /** Learns from an answer: slower after a push back, faster again after 25 clean answers. */
+    private fun adapt(acc: SimklAccount, status: Int) {
+        val p = paceOf(acc)
+        if (status == 429 || status == 412) {
+            p.gap = minOf(p.gap + 500L, MAX_POST_GAP_MS)
+            p.clean = 0
+        } else {
+            p.clean = p.clean + 1
+            if (p.clean >= 25 && p.gap > MIN_POST_GAP_MS) {
+                p.gap = maxOf(MIN_POST_GAP_MS, p.gap - 250L)
+                p.clean = 0
+            }
         }
     }
 
@@ -89,9 +136,9 @@ object Simkl {
         val token = ensureToken(acc)
         val url = BASE + "/users/settings?client_id=" + Net.enc(acc.clientId) +
             "&app-name=" + Net.APP_NAME + "&app-version=" + Net.APP_VERSION
-        pace()
-        posts.incrementAndGet()
-        val r = Net.call("POST", url, mapOf("Authorization" to "Bearer $token"), json = JSONObject())
+        pace(acc)
+        counted(acc)
+        val r = Usage.forAccount(acc.id) { Net.call("POST", url, mapOf("Authorization" to "Bearer $token"), json = JSONObject()) }
         val o = r.obj()
         if (r.status != 200 || o == null) return null
         val acc = o.optJSONObject("account") ?: return null
@@ -106,9 +153,10 @@ object Simkl {
             val url = BASE + path + "?client_id=" + Net.enc(acc.clientId) +
                 "&app-name=" + Net.APP_NAME + "&app-version=" + Net.APP_VERSION + extraQuery
             Cancel.check()
-            pace()
-            posts.incrementAndGet()
-            val r = Net.call("POST", url, mapOf("Authorization" to "Bearer $token"), json = body)
+            pace(acc)
+            counted(acc)
+            val r = Usage.forAccount(acc.id) { Net.call("POST", url, mapOf("Authorization" to "Bearer $token"), json = body) }
+            adapt(acc, r.status)
             val left = r.header("x-ratelimit-remaining")?.toIntOrNull()
             if (left != null) acc.requestsLeft = left
             if (r.status == 401 && attempt == 0) continue

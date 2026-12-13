@@ -213,4 +213,16 @@ class RetryShapeTest {
         assertEquals(listOf(1L, 2L), h.getValue("1:1"))
         assertEquals(listOf(3L), h.getValue("1:2"))
     }
+
+    @Test
+    fun probeOf_keepsOneRegularEpisodeAndTheItemsIds() {
+        val probe = RetryShape.probeOf(sampleItem())!!
+        assertEquals("81797", probe.getJSONObject("ids").getString("tvdb"))
+        assertTrue(probe.optBoolean(RetryShape.FLAG, false))
+        val seasons = probe.getJSONArray("seasons")
+        assertEquals(1, seasons.length())
+        assertEquals(1, seasons.getJSONObject(0).getInt("number")) // season 0 (specials) is not chosen
+        assertEquals(1, seasons.getJSONObject(0).getJSONArray("episodes").length())
+        assertNull(RetryShape.probeOf(org.json.JSONObject("""{"ids":{"tmdb":"1"}}""")))
+    }
 }

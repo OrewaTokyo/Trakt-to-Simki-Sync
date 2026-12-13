@@ -177,6 +177,8 @@ class SyncTab(private val kit: UiKit, private val act: Actions) {
             if (s.total > 0) "Batch " + s.done + " of " + s.total else "Working..."
         } else if (lastSync.isEmpty()) {
             if (many) "Tap Sync now to copy your Trakt history to all your Simkl accounts." else "Tap Sync now to copy your Trakt history to Simkl."
+        } else if (Store.interruptedRun.isNotEmpty()) {
+            "The last sync was interrupted. Tap Sync now to continue; nothing is lost."
         } else {
             "Nothing is running."
         }

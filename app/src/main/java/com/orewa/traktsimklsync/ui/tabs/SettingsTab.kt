@@ -181,6 +181,14 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         kit.addDivider(options, 0, 0)
         options.addView(
             kit.switchRow(
+                "Send to all Simkl accounts at the same time",
+                "Faster with more than one Simkl account: each account has its own Simkl limits, so they don't slow each other down. Turn off to send one account after the other.",
+                Store.parallelAccounts
+            ) { Store.parallelAccounts = it }
+        )
+        kit.addDivider(options, 0, 0)
+        options.addView(
+            kit.switchRow(
                 "Retry unmatched titles",
                 "If Simkl can't match a title, try other forms Simkl accepts (Trakt's episode ids, other season numbering, no specials, Simkl's anime list, one id at a time, title and year). Check one on Simkl afterwards.",
                 Store.rescueAnime

@@ -6,6 +6,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** What one Simkl account got in one run (the dashboard of that account is built from these). */
+class AccountRun(
+    val id: String,
+    val label: String,
+    val ok: Boolean,
+    val movies: Int,
+    val episodes: Int,
+    /** Simkl requests this account got in the run. */
+    val simkl: Int,
+    val message: String
+)
+
 /** One finished run, as shown in the dashboard's history. */
 class RunRecord(
     /** When it finished (epoch milliseconds). */
@@ -26,7 +38,9 @@ class RunRecord(
     val traktReads: Int,
     val simklWrites: Int,
     val seconds: Int,
-    val mode: String
+    val mode: String,
+    /** One entry per Simkl account that took part (sync and repair runs). */
+    val accounts: List<AccountRun> = emptyList()
 ) {
     val nothingNew: Boolean get() = ok && kind == "sync" && movies + episodes == 0
 }
@@ -73,6 +87,21 @@ object RunLog {
         o.put("simkl", r.simklWrites)
         o.put("seconds", r.seconds)
         o.put("mode", r.mode)
+        if (r.accounts.isNotEmpty()) {
+            val arr = org.json.JSONArray()
+            for (a in r.accounts) {
+                val x = JSONObject()
+                x.put("id", a.id)
+                x.put("label", a.label)
+                x.put("ok", a.ok)
+                x.put("movies", a.movies)
+                x.put("episodes", a.episodes)
+                x.put("simkl", a.simkl)
+                x.put("message", a.message)
+                arr.put(x)
+            }
+            o.put("accounts", arr)
+        }
         return o.toString()
     }
 
@@ -87,12 +116,27 @@ object RunLog {
                     o.optLong("at"), o.optString("kind"), o.optString("source"), o.optBoolean("ok"), o.optBoolean("stopped"),
                     o.optString("message"), o.optInt("movies"), o.optInt("episodes"), o.optInt("read"), o.optInt("toSend"),
                     o.optInt("unmatched"), o.optInt("rescued"), o.optInt("trakt"), o.optInt("simkl"), o.optInt("seconds"),
-                    o.optString("mode")
+                    o.optString("mode"), accountsOf(o)
                 )
             }
         } catch (e: Exception) {
             null
         }
+    }
+
+    private fun accountsOf(o: JSONObject): List<AccountRun> {
+        val arr = o.optJSONArray("accounts") ?: return emptyList()
+        val out = ArrayList<AccountRun>()
+        for (i in 0 until arr.length()) {
+            val x = arr.optJSONObject(i) ?: continue
+            out.add(
+                AccountRun(
+                    x.optString("id"), x.optString("label"), x.optBoolean("ok"), x.optInt("movies"), x.optInt("episodes"),
+                    x.optInt("simkl"), x.optString("message")
+                )
+            )
+        }
+        return out
     }
 
     fun append(r: RunRecord) {

@@ -84,7 +84,7 @@ internal object VerifyRun {
             throw SyncError("No Simkl account is ready. Connect one in Settings > Simkl accounts.")
         }
         Guard.traktReads.set(0)
-        Simkl.posts.set(0)
+        Simkl.resetPosts()
         SyncEngine.progressDone = 0
         SyncEngine.progressTotal = 0
         Diag.mode = "verify"

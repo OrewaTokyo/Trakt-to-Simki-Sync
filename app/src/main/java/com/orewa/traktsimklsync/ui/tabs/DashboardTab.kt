@@ -11,7 +11,9 @@ import android.widget.TextView
 import com.orewa.traktsimklsync.background.job.AutoSync
 import com.orewa.traktsimklsync.core.retry.Cooldown
 import com.orewa.traktsimklsync.core.util.nowSec
+import com.orewa.traktsimklsync.data.accounts.SimklAccount
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
+import com.orewa.traktsimklsync.data.store.AccountRun
 import com.orewa.traktsimklsync.data.store.RunLog
 import com.orewa.traktsimklsync.data.store.RunRecord
 import com.orewa.traktsimklsync.data.store.Store
@@ -27,7 +29,9 @@ import java.util.Locale
 
 /**
  * The dashboard: today's API usage against the daily allowance, requests per day, totals for the chosen period,
- * library health, and the history of every run. Redraws only when something changed.
+ * library health, and the history of every run. With more than one Simkl account there is a tab row on top
+ * (All | account 1 | account 2 ...): an account's tab shows only that account's requests, results, health and runs.
+ * Redraws only when something changed.
  */
 class DashboardTab(private val kit: UiKit, private val act: Actions) {
     val view: ScrollView
@@ -37,6 +41,10 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
     private val simklBar: ProgressBar
     private val traktBig = TextView(kit.ctx)
     private val traktSub = TextView(kit.ctx)
+    private val traktGroup: LinearLayout
+    private val legendTrakt: TextView
+    private val tabHolder: LinearLayout = kit.vertical()
+    private val simklLabel: TextView
     private val chart: BarChartView
     private val chartTitle: TextView
     private val totalsBox: LinearLayout
@@ -49,6 +57,11 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
     private var lastUsageVersion = -1
     private var lastRange = -1
     private var lastDay = ""
+    private var lastSel = -1
+
+    /** 0 = all accounts, i = the i-th Simkl account. */
+    private var sel = 0
+    private var tabKey = "?"
     private val timeFmt = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
 
     init {
@@ -57,6 +70,7 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         view = sv
         body.addView(kit.pageTitle("Dashboard"))
         body.addView(kit.text("API usage, run history and library health.", 13f, pal.muted, false))
+        body.addView(tabHolder, kit.lp(12, 0))
 
         val seg = kit.segmented(listOf("7 days", "30 days"), 0) {
             rangeDays = if (it == 0) 7 else 30
@@ -67,7 +81,8 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         // ---- today ----
         body.addView(kit.sectionLabel("API usage today"))
         val today = kit.card()
-        today.addView(kit.text("SIMKL REQUESTS", 11f, pal.muted, true))
+        simklLabel = kit.text("SIMKL REQUESTS", 11f, pal.muted, true)
+        today.addView(simklLabel)
         simklBig.textSize = 26f
         simklBig.setTextColor(pal.fg)
         simklBig.typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -78,15 +93,17 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         simklSub.textSize = 12f
         simklSub.setTextColor(pal.muted)
         today.addView(simklSub)
-        kit.addDivider(today, 16, 16)
-        today.addView(kit.text("TRAKT READS", 11f, pal.muted, true))
+        traktGroup = kit.vertical()
+        kit.addDivider(traktGroup, 16, 16)
+        traktGroup.addView(kit.text("TRAKT READS", 11f, pal.muted, true))
         traktBig.textSize = 26f
         traktBig.setTextColor(pal.fg)
         traktBig.typeface = android.graphics.Typeface.DEFAULT_BOLD
-        today.addView(traktBig)
+        traktGroup.addView(traktBig)
         traktSub.textSize = 12f
         traktSub.setTextColor(pal.muted)
-        today.addView(traktSub)
+        traktGroup.addView(traktSub)
+        today.addView(traktGroup)
         body.addView(today, kit.lp(0, 0))
 
         // ---- chart ----
@@ -94,7 +111,8 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         body.addView(chartTitle)
         val chartCard = kit.card()
         val legend = kit.horizontal()
-        legend.addView(kit.text("\u25CF Trakt reads", 12f, pal.accent, true))
+        legendTrakt = kit.text("\u25CF Trakt reads", 12f, pal.accent, true)
+        legend.addView(legendTrakt)
         legend.addView(kit.text("\u25CF Simkl requests", 12f, pal.warn, true), kit.wrap(16))
         chartCard.addView(legend)
         chart = BarChartView(kit.ctx, pal, pal.accent, pal.warn)
@@ -150,7 +168,7 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
     fun render(force: Boolean = false) {
         val day = Usage.today()
         if (!force && RunLog.version == lastRunVersion && Usage.version == lastUsageVersion &&
-            rangeDays == lastRange && day == lastDay
+            rangeDays == lastRange && day == lastDay && sel == lastSel
         ) return
         lastRunVersion = RunLog.version
         lastUsageVersion = Usage.version
@@ -158,13 +176,27 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         lastDay = day
         val pal = kit.pal
 
-        val snap = Usage.snapshot(rangeDays)
+        val accounts = SimklAccounts.all()
+        val key = accounts.joinToString("|") { it.id + ":" + it.label }
+        if (key != tabKey) {
+            tabKey = key
+            if (sel > accounts.size) sel = 0
+            rebuildTabs(accounts)
+        }
+        if (sel > accounts.size) sel = 0
+        lastSel = sel
+        val acc: SimklAccount? = if (accounts.size > 1 && sel >= 1 && sel <= accounts.size) accounts[sel - 1] else null
+
+        val snapAll = Usage.snapshot(rangeDays)
+        val snap = if (acc != null) Usage.snapshotAccount(acc.id, rangeDays) else snapAll
         val todayUse = snap[snap.size - 1]
+        simklLabel.text = if (acc != null) "SIMKL REQUESTS  \u00B7  " + acc.label.uppercase() else "SIMKL REQUESTS"
+        traktGroup.visibility = if (acc != null) View.GONE else View.VISIBLE
+        legendTrakt.visibility = if (acc != null) View.GONE else View.VISIBLE
 
         // ---- API usage today ----
         // Every connected Simkl account has its own daily allowance: the bar compares all Simkl requests with their sum.
-        val accounts = SimklAccounts.all()
-        val counted = accounts.filter { it.connected }.ifEmpty { accounts }
+        val counted: List<SimklAccount> = if (acc != null) listOf(acc) else accounts.filter { it.connected }.ifEmpty { accounts }
         val quota = if (counted.isEmpty()) Simkl.dailyQuota("") else counted.sumOf { Simkl.dailyQuota(it.plan) }
         val used = todayUse.simkl
         val frac = if (quota > 0) used * 100 / quota else 0
@@ -205,10 +237,20 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         var episodes = 0
         for (r in inRange) {
             if (r.kind == "sync" || r.kind == "repair") {
-                syncs++
-                if (!r.ok && !r.stopped) failed++
-                movies += r.movies
-                episodes += r.episodes
+                if (acc == null) {
+                    syncs++
+                    if (!r.ok && !r.stopped) failed++
+                    movies += r.movies
+                    episodes += r.episodes
+                } else {
+                    val ar = r.accounts.firstOrNull { it.id == acc.id }
+                    if (ar != null) {
+                        syncs++
+                        if (!ar.ok && !r.stopped) failed++
+                        movies += ar.movies
+                        episodes += ar.episodes
+                    }
+                }
             }
         }
         var traktTotal = 0
@@ -220,10 +262,17 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         val okRate = if (syncs == 0) "-" else ((syncs - failed) * 100 / syncs).toString() + "%"
         totalsBox.removeAllViews()
         totalsBox.addView(tileRow(tile(movies.toString(), "Movies added"), tile(episodes.toString(), "Episodes added"), tile(syncs.toString(), "Syncs")))
-        totalsBox.addView(tileRow(tile(okRate, "Succeeded"), tile(traktTotal.toString(), "Trakt reads"), tile(simklTotal.toString(), "Simkl requests")), kit.lp(8, 0))
+        if (acc == null) {
+            totalsBox.addView(tileRow(tile(okRate, "Succeeded"), tile(traktTotal.toString(), "Trakt reads"), tile(simklTotal.toString(), "Simkl requests")), kit.lp(8, 0))
+        } else {
+            totalsBox.addView(tileRow(tile(okRate, "Succeeded"), tile(simklTotal.toString(), "Simkl requests"), tile(acc.unmatchedTitleCount.toString(), "Unmatched titles")), kit.lp(8, 0))
+        }
 
         // ---- library health ----
         healthBox.removeAllViews()
+        if (acc != null) {
+            healthOfAccount(acc, day)
+        } else {
         val gapTotal = SimklAccounts.gapTotal()
         val unmatchedTitles = SimklAccounts.unmatchedTitlesTotal()
         if (accounts.size > 1) {
@@ -255,23 +304,85 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
             if (left <= 0) "due at the next sync" else "in $left day(s)"
         }
         healthRow("Next deep check", deepText, pal.fg)
+        }
 
         // ---- history ----
-        historyTitle.text = "RUN HISTORY (" + runs.size + ")"
+        val mine = if (acc == null) runs else runs.filter { r -> r.accounts.any { it.id == acc.id } }
+        historyTitle.text = "RUN HISTORY (" + mine.size + ")"
         historyBox.removeAllViews()
-        if (runs.isEmpty()) {
-            historyBox.addView(kit.text("No runs yet. Every sync, preview, verify and repair is listed here.", 13f, pal.muted, false))
+        if (mine.isEmpty()) {
+            historyBox.addView(
+                kit.text(
+                    if (acc == null) "No runs yet. Every sync, preview, verify and repair is listed here."
+                    else "No runs for this account yet. Per-account results are saved from the first sync after this update.",
+                    13f, pal.muted, false
+                )
+            )
         } else {
-            val shown = runs.take(30)
+            val shown = mine.take(30)
             for (i in shown.indices) {
                 if (i > 0) kit.addDivider(historyBox, 10, 10)
-                historyBox.addView(historyRow(shown[i]))
+                historyBox.addView(historyRow(shown[i], acc))
             }
-            if (runs.size > shown.size) {
+            if (mine.size > shown.size) {
                 historyBox.addView(kit.text("Showing the latest ${shown.size}. Export CSV has all ${runs.size}.", 12f, pal.muted, false), kit.lp(12, 0))
             }
         }
     }
+
+    private fun shortLabel(s: String): String = if (s.length > 12) s.substring(0, 11) + "..." else s
+
+    /** The tab row: All, then one tab per Simkl account (only with two or more accounts). */
+    private fun rebuildTabs(accounts: List<SimklAccount>) {
+        tabHolder.removeAllViews()
+        if (accounts.size < 2) {
+            tabHolder.visibility = View.GONE
+            sel = 0
+            return
+        }
+        tabHolder.visibility = View.VISIBLE
+        val labels = ArrayList<String>()
+        labels.add("All")
+        for (a in accounts) labels.add(shortLabel(a.label))
+        val seg = kit.segmented(labels, sel) {
+            sel = it
+            render(true)
+        }
+        tabHolder.addView(seg.view)
+    }
+
+    private fun deepCheckText(lastFull: Long): String {
+        val deep = Store.deepCheckDays
+        return if (lastFull == 0L) {
+            "not yet"
+        } else if (deep == 0) {
+            "only on request"
+        } else {
+            val left = ((lastFull + deep * Cooldown.DAY - nowSec()) / Cooldown.DAY).toInt()
+            if (left <= 0) "due at the next sync" else "in $left day(s)"
+        }
+    }
+
+    /** Library health of ONE Simkl account. */
+    private fun healthOfAccount(a: SimklAccount, day: String) {
+        val pal = kit.pal
+        healthRow("Account", a.describe(), pal.fg)
+        healthRow("Connection", if (a.unreadable) "reconnect needed" else if (a.connected) "connected" else "not connected", if (a.connected && !a.unreadable) pal.ok else pal.err)
+        if (a.requestsLeftDay == day && a.requestsLeft >= 0) {
+            healthRow("Simkl requests left today", a.requestsLeft.toString(), if (a.requestsLeft < 40) pal.warn else pal.fg)
+        }
+        healthRow("Plays remembered", a.syncedCount.toString(), pal.fg)
+        healthRow("Unmatched titles", a.unmatchedTitleCount.toString(), if (a.unmatchedTitleCount > 0L) pal.warn else pal.ok)
+        healthRow("Gaps found by Verify", a.gapCount.toString(), if (a.gapCount > 0L) pal.warn else pal.ok)
+        healthRow("Last sync", if (a.lastSync.isEmpty()) "never" else a.lastSync, pal.fg)
+        if (a.lastMessage.isNotEmpty()) {
+            healthRow("Last result", if (a.lastMessage.length > 40) a.lastMessage.substring(0, 37) + "..." else a.lastMessage, if (a.lastMessage.startsWith("Failed")) pal.err else pal.muted)
+        }
+        healthRow("Next deep check", deepCheckText(a.lastFullRead), pal.fg)
+    }
+
+    private fun accText(a: AccountRun): String =
+        if (!a.ok) "failed" else if (a.movies + a.episodes == 0) "nothing new" else "+" + a.movies + " movies, +" + a.episodes + " eps"
 
     private fun healthRow(name: String, value: String, color: Int) {
         val row = kit.horizontal()
@@ -299,12 +410,14 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         }
     }
 
-    private fun historyRow(r: RunRecord): View {
+    private fun historyRow(r: RunRecord, acc: SimklAccount?): View {
         val pal = kit.pal
-        val color = if (r.ok) pal.ok else if (r.stopped) pal.warn else pal.err
+        val ar: AccountRun? = if (acc == null) null else r.accounts.firstOrNull { it.id == acc.id }
+        val ok = if (ar != null) ar.ok else r.ok
+        val color = if (ok) pal.ok else if (r.stopped) pal.warn else pal.err
         val row = kit.horizontal()
         row.gravity = Gravity.CENTER_VERTICAL
-        row.setOnClickListener { showRun(r) }
+        row.setOnClickListener { showRun(r, acc) }
         val dot = kit.text("\u25CF", 14f, color, true)
         dot.setPadding(0, 0, kit.dp(10), 0)
         row.addView(dot)
@@ -312,19 +425,23 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         left.addView(kit.text(kindName(r), 14f, pal.fg, true))
         left.addView(
             kit.text(
-                timeFmt.format(Date(r.at)) + "  \u00B7  T " + r.traktReads + " \u00B7 S " + r.simklWrites + "  \u00B7  " + r.seconds + " s",
+                timeFmt.format(Date(r.at)) + "  \u00B7  T " + r.traktReads + " \u00B7 S " + (if (ar != null) ar.simkl else r.simklWrites) + "  \u00B7  " + r.seconds + " s",
                 12f, pal.muted, false
             )
         )
+        if (acc == null && r.accounts.size > 1) {
+            val parts = r.accounts.joinToString("  \u00B7  ") { shortLabel(it.label) + " " + (if (it.ok) (if (it.movies + it.episodes == 0) "-" else "+" + (it.movies + it.episodes)) else "failed") }
+            left.addView(kit.text(parts, 11f, pal.muted, false))
+        }
         row.addView(left, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        val right = kit.text(resultText(r), 13f, if (r.ok) pal.fg else color, true)
+        val right = kit.text(if (ar != null) (if (ar.ok) accText(ar) else "Failed") else resultText(r), 13f, if (ok) pal.fg else color, true)
         right.gravity = Gravity.END
         right.maxWidth = kit.dp(150)
         row.addView(right)
         return row
     }
 
-    private fun showRun(r: RunRecord) {
+    private fun showRun(r: RunRecord, only: SimklAccount?) {
         val sb = StringBuilder()
         sb.append(kindName(r)).append(" - ").append(timeFmt.format(Date(r.at))).append("\n")
         sb.append(if (r.ok) "Finished" else if (r.stopped) "Stopped" else "Failed").append(" in ").append(r.seconds).append(" s\n\n")
@@ -340,6 +457,15 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         sb.append("Trakt reads: ").append(r.traktReads).append("\n")
         if (r.kind != "cloudbackup") sb.append("Simkl requests: ").append(r.simklWrites).append("\n")
         if (r.mode.isNotEmpty()) sb.append("Mode: ").append(r.mode).append("\n")
+        val list = if (only == null) r.accounts else r.accounts.filter { it.id == only.id }
+        if (list.isNotEmpty()) {
+            sb.append("\nSimkl accounts:\n")
+            for (a in list) {
+                sb.append(a.label).append(": ").append(accText(a)).append(", ").append(a.simkl).append(" Simkl request(s)")
+                if (!a.ok && a.message.isNotEmpty()) sb.append("\n   ").append(a.message.take(160))
+                sb.append("\n")
+            }
+        }
         AlertDialog.Builder(kit.ctx)
             .setTitle("Run details")
             .setMessage(sb.toString().trim())

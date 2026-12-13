@@ -65,7 +65,7 @@ object RetryLadder {
             }
             if (attempts.isEmpty()) continue
             SyncEngine.log("Retry ${RetryShape.label(step)}: ${attempts.size} title(s)...")
-            val res = sendAttempts(acc, attempts, tally)
+            val res = sendStep(acc, attempts, tally)
             val next = ArrayList<RetryItem>()
             var ok = 0
             for (ri in pending) {
@@ -94,6 +94,48 @@ object RetryLadder {
         return RetryOutcome(fixed, pending, stopped)
     }
 
+    private const val GROUP_EPISODES = 600
+    private const val PROBE_MIN_EPISODES = 30
+
+    /**
+     * Sends one step. A step with more than 600 episodes in all would need several Simkl requests, and most of those
+     * titles fail this form anyway. So the big titles are first asked about with ONE episode each (all in one request);
+     * only the ones Simkl knows in this form are then sent in full. A title that fails the probe is counted as not
+     * matched. This saves requests from Simkl's daily allowance.
+     */
+    private fun sendStep(acc: SimklAccount, attempts: List<Attempt>, tally: RetryTally): SendResult {
+        var total = 0
+        for (a in attempts) total += a.ri.eps
+        if (total <= GROUP_EPISODES) return sendAttempts(acc, attempts, tally)
+        val probes = ArrayList<Attempt>()
+        val probedKeys = HashSet<String>()
+        for (a in attempts) {
+            if (a.ri.isMovie || a.ri.eps <= PROBE_MIN_EPISODES) continue
+            val p = RetryShape.probeOf(a.item) ?: continue
+            val small = RetryItem(a.ri.key, a.ri.hist, a.ri.item, a.ri.title, 1, a.ri.isMovie, a.ri.epIds)
+            probes.add(Attempt(small, p, a.bucket))
+            probedKeys.add(a.ri.key)
+        }
+        if (probes.size < 2) return sendAttempts(acc, attempts, tally)
+        SyncEngine.log("  Checking ${probes.size} large title(s) with one episode each before sending them in full...")
+        val pr = sendAttempts(acc, probes, tally)
+        if (pr.stopped) return SendResult(pr.failed, pr.attempted, true)
+        val full = ArrayList<Attempt>()
+        for (a in attempts) if (!probedKeys.contains(a.ri.key) || !pr.failed.contains(a.ri.key)) full.add(a)
+        val skipped = attempts.size - full.size
+        if (skipped > 0) SyncEngine.log("  $skipped title(s) are not known in this form: not sent in full (saves Simkl requests).")
+        val fr = if (full.isEmpty()) SendResult(emptySet(), emptySet(), false) else sendAttempts(acc, full, tally)
+        val failed = HashSet<String>(fr.failed)
+        val attempted = HashSet<String>(fr.attempted)
+        for (a in attempts) {
+            if (probedKeys.contains(a.ri.key) && pr.failed.contains(a.ri.key)) {
+                failed.add(a.ri.key)
+                attempted.add(a.ri.key)
+            }
+        }
+        return SendResult(failed, attempted, fr.stopped)
+    }
+
     private fun kindOf(bucket: String): String = if (bucket == "movies") "movie" else "show"
 
     /**
@@ -110,7 +152,7 @@ object RetryLadder {
             Cancel.check()
             val group = ArrayList<Attempt>()
             var eps = 0
-            while (i < attempts.size && (group.isEmpty() || eps + attempts[i].ri.eps <= 600)) {
+            while (i < attempts.size && (group.isEmpty() || eps + attempts[i].ri.eps <= GROUP_EPISODES)) {
                 group.add(attempts[i])
                 eps += attempts[i].ri.eps
                 i++

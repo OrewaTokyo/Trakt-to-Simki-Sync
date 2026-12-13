@@ -4,8 +4,9 @@ import java.net.HttpURLConnection
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Lets the Stop button work right away. The sync worker thread registers itself here; Stop closes the
- * connection it is waiting on and every wait (retry pause, pacing) wakes up within 200 ms.
+ * Lets the Stop button work right away. The sync worker thread registers itself here (and so does every helper
+ * thread that sends to one Simkl account while the others are sent to at the same time); Stop closes the
+ * connections they are waiting on and every wait (retry pause, pacing) wakes up within 200 ms.
  * Requests made by other threads (sign-in, the Doctor, a Discord test) are never affected.
  */
 object Cancel {
@@ -17,6 +18,18 @@ object Cancel {
     var worker: Thread? = null
 
     private val conns = ConcurrentHashMap<HttpURLConnection, Thread>()
+    private val helpers = ConcurrentHashMap.newKeySet<Thread>()
+
+    /** A thread that works for the running sync (one per Simkl account when they are sent to together). */
+    fun addHelper(t: Thread) {
+        helpers.add(t)
+    }
+
+    fun removeHelper(t: Thread) {
+        helpers.remove(t)
+    }
+
+    private fun isSyncThread(t: Thread?): Boolean = t != null && (t === worker || helpers.contains(t))
 
     fun register(c: HttpURLConnection) {
         conns[c] = Thread.currentThread()
@@ -29,10 +42,9 @@ object Cancel {
     /** Called by the engine when Stop is pressed (possibly on the UI thread, so sockets are closed on a helper thread). */
     fun abort() {
         requested = true
-        val w = worker
         val victims = ArrayList<HttpURLConnection>()
         for ((c, t) in conns) {
-            if (t === w) victims.add(c)
+            if (isSyncThread(t)) victims.add(c)
         }
         if (victims.isEmpty()) return
         Thread({
@@ -50,8 +62,8 @@ object Cancel {
         requested = false
     }
 
-    /** True when Stop was pressed and the calling thread is the sync worker. */
-    fun stopping(): Boolean = requested && Thread.currentThread() === worker
+    /** True when Stop was pressed and the calling thread is the sync worker (or one of its helpers). */
+    fun stopping(): Boolean = requested && isSyncThread(Thread.currentThread())
 
     /** Throws [StopRequested] on the sync worker after Stop; does nothing elsewhere. */
     fun check() {

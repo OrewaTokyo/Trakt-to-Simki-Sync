@@ -10,7 +10,10 @@ class AccountResult(
     val episodes: Int = 0,
     val simklLeft: Int? = null,
     val nothingNew: Boolean = false,
-    val skipped: Boolean = false
+    val skipped: Boolean = false,
+    /** The account's id and how many Simkl requests it got in this run (for the dashboard of that account). */
+    val id: String = "",
+    val simkl: Int = 0
 )
 
 /** What a finished run reports to the service / job / screen / Discord. Totals add up every Simkl account. */
