@@ -22,7 +22,7 @@ import java.util.zip.ZipOutputStream
 /**
  * Makes one backup file from your AniList, MyAnimeList and Trakt data:
  *
- *   anime-backup.zip: AniList/*.json, MyAnimeList/*.json, Trakt/*.json and backup-info.json
+ *   anime-backup.zip: a folder each for AniList, MyAnimeList and Trakt (JSON files inside), and backup-info.json
  *
  * You then save that zip wherever you like (Google Drive, the phone...) with Android's own Save dialog, so no
  * Google login or keys are needed. Every list is written to a temporary file, put in the zip and deleted before the
