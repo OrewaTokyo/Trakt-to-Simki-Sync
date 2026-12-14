@@ -11,7 +11,7 @@ No extra libraries: plain Kotlin + the Android SDK. Android 7.0+.
 
 Five tabs along the bottom (with icons):
 - **Sync**: connection chips, a status card with the big *Preview* / *Sync now* buttons (and *Stop* with a progress percentage while running), a *Last sync* card, and three stat tiles.
-- **Dashboard**: today's Simkl requests against your plan's daily allowance (500 free, 1000 PRO, 10000 VIP; resets at
+- **Dashboard**: today's Simkl requests against your plan's daily allowance (500 free, 1000 PRO, 10000 VIP, or the figure Simkl reports for you; resets at
   midnight US Eastern) and Trakt reads, a bar chart of requests per day (7 or 30 days), totals for the period (movies and
   episodes added, syncs, success rate), library health (plays remembered, unmatched titles, gaps, last sync, auto-sync, next
   deep check) and the history of every run (sync, auto-sync, preview, verify, repair) with its result, time, requests and
@@ -108,7 +108,7 @@ A debug-signed and a release-signed build can't update each other - uninstall fi
 ## Several Simkl accounts
 
 Add as many Simkl accounts as you like (Settings > Simkl accounts). One **Sync** reads Trakt **once** and sends what is
-new to **every connected account**, **at the same time** (*Settings > Sync options > Send to all Simkl accounts at the same
+new to **every connected account**, **at the same time, at most 2 at once** (*Settings > Sync options > Send to all Simkl accounts at the same
 time*, on by default; turn it off to send one account after the other).
 
 - Every account has its **own Client ID, login, plan and daily allowance** (the Dashboard adds the allowances up).
@@ -173,7 +173,7 @@ Set it up under **Settings > Anime backup** (everything is optional; a service y
   zip and what failed. No internet ends the run so you can start it again.
 - Runs as a foreground service like a sync (progress notification, Stop button, keeps going if you leave the app). It is
   manual only: saving needs you to pick a place, so there is no daily backup.
-- Uses a few dozen Trakt reads for a normal library (well under Trakt's 1000 per 5 minutes) and no Simkl requests.
+- Uses a few dozen Trakt reads for a normal library (well under Trakt's 500 per 5 minutes) and no Simkl requests.
 - The run appears in the Dashboard history as *Anime backup*. The AniList token is encrypted with the Android Keystore like the
   other logins. The *Backup* in Tools (sync memory) does not include these settings.
 
@@ -215,7 +215,8 @@ in your Trakt account's connected apps.
 
 ### Engine: faster, fewer requests, more reliable
 
-- **Faster:** accounts are sent to at the same time, each on its own thread with its own pace (Simkl allows 1 write a second *per
+- **Faster:** accounts are sent to at the same time (at most 2 at once, started 0.8 s apart, because Simkl flags 3 or more
+  requests a second from one connection as a burst), each on its own thread with its own pace (Simkl allows 1 write a second *per
   user*, so two accounts no longer wait for each other). The pace is adaptive: it slows down when Simkl pushes back (429/412)
   and speeds up again after 25 clean answers. Stop works on every thread at once.
 - **Fewer Simkl requests:**
@@ -223,7 +224,12 @@ in your Trakt account's connected apps.
     **one episode each, in one request**, and sends in full only the titles Simkl knows in that form. Titles that fail a form no
     longer cost a request per 600 episodes for every step.
   - When a Simkl account has fewer than 40 requests left today, the extra retry steps wait for tomorrow so new plays can still be sent.
-  - Unmatched titles keep their 3 / 7 / 14 day wait, and the piece-by-piece check is capped at 60 requests per account and run.
+  - Unmatched titles keep their 3 / 7 / 14 day wait, and the retry steps and the piece-by-piece check are each capped at 40 requests per account and run.
+- **Trakt and AniList are paced:** every Trakt read waits when 450 have been made in the last 5 minutes (Trakt allows about
+  500), and AniList reads are at least 2.1 s apart (its API has been running at 30 requests a minute).
+- **Real daily allowance:** the allowance and the requests left come from Simkl's own headers, so the dashboard also counts
+  requests other apps made with the same Simkl account. The account check uses `GET /users/settings` as the Simkl docs say
+  (POST only if Simkl answers 405).
 - **More reliable:**
   - A short connection problem while sending is retried (up to twice, 10 s apart) and carries on with what is not sent yet.
   - If the app or Android ends a sync or repair before it finished, the next start says so (Sync tab, log and run history,
@@ -260,7 +266,7 @@ in your Trakt account's connected apps.
   again season by season; a season Simkl refuses is cut in half, and so on down to single episodes. The parts Simkl accepts
   count as sent; only the episodes it really refuses stay in the unmatched list. The log says which ones
   (for example `One Piece (1999): 1090 of 1100 episodes accepted; Simkl would not take S21E5-9`). A title with no
-  accepted piece in the first two rounds is given up on, and the check uses at most 60 Simkl requests per account and run.
+  accepted piece in the first two rounds is given up on, and the check uses at most 40 Simkl requests per account and run.
 - **Better reports.** The Discord report lists the titles sent (with episode counts) and the shows fixed by the retry.
   The preview lists every title that would be sent, with the watch-date range.
 - **Verify (Trakt vs Simkl).** Tools > Verify. Reads your Trakt watched movies and shows (2 read-only requests) and checks
@@ -286,7 +292,7 @@ in your Trakt account's connected apps.
 
 - **Trakt:** reads are gated by `/sync/last_activities` and then limited with `start_at`. Pagination
   follows the response headers, `Retry-After` is honoured, and pages are paced. Trakt allows about
-  1000 reads per 5 minutes; a normal sync uses 1 to 3.
+  500 reads per 5 minutes; a normal sync uses 1 to 3.
 - **Simkl:** writes are batched (300 plays per request) and sent at most 1 per second, which is Simkl's
   write limit. Free accounts get 500 requests a day (PRO 1000, VIP 10000), shared with other apps
   connected to the same account. The app reads `X-RateLimit-Remaining`, shows it in the log, and stops
@@ -310,3 +316,15 @@ This repo is updated by pushing a `.zip` to the repo root (the *Unzip* workflow 
 - If a zip holds a `REMOVE_FILES.txt`, the (updated) *Unzip* workflow deletes the old files it lists, so moved files do not
   leave stale copies. Workflow files are not touched by the unzip step: paste `.github/workflows/unzip.yml` into the repo through
   the GitHub web page once.
+
+## Android and build
+
+- The app targets Android 15 (API 35, compile SDK 35, Android Gradle Plugin 8.7.3, Kotlin 1.9.24, Gradle 8.9). Android 15
+  draws apps edge-to-edge, so the main screen keeps its content clear of the status bar, the gesture bar and the keyboard.
+  A sync that runs as a foreground service stops cleanly when Android's 6-hours-a-day limit for such services (`onTimeout`)
+  is reached, and says so instead of crashing. Targeting Android 16 (API 36, needed only for Google Play) waits until it
+  can be tried on a phone, because it also turns on predictive back.
+- The workflow files use the current Node 24 versions of the GitHub actions (checkout v6, setup-java v5, setup-gradle v5,
+  upload-artifact v6). The Unzip workflow never changes `.github/`, so edit `.github/workflows/build-apk.yml` on GitHub by
+  hand when it changes (the SDK line installs platform 35).
+- AniList takes read queries only: `Guard.checkBody` refuses any other GraphQL document (a mutation).

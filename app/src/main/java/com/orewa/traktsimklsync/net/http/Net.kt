@@ -39,6 +39,7 @@ object Net {
         retries: Int = 4
     ): Resp {
         Guard.check(method, url)
+        Guard.checkBody(url, json)
         for (attempt in 0..retries) {
             Cancel.check()
             val t0 = System.nanoTime()

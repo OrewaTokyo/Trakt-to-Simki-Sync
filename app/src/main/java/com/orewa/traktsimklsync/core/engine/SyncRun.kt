@@ -28,6 +28,8 @@ import com.orewa.traktsimklsync.net.simkl.Simkl
 import com.orewa.traktsimklsync.net.trakt.HistoryRead
 import com.orewa.traktsimklsync.net.trakt.Trakt
 import com.orewa.traktsimklsync.report.diag.Diag
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -54,12 +56,20 @@ internal object SyncRun {
 
     class Picked(val fresh: List<Play>, val newlyHeld: List<Play>, val held: Int)
 
+    /** Most Simkl accounts sent to at the same time. */
+    private const val MAX_PARALLEL = 2
+
     /** Batches finished by all accounts together (accounts may be sent to at the same time). */
     private val progressCounter = AtomicInteger(0)
 
+    private fun showProgress(v: Int) {
+        val total = SyncEngine.progressTotal
+        SyncEngine.progressDone = if (total > 0 && v > total) total else v
+    }
+
     private fun bump(r: AccRun) {
         r.batchesDone++
-        SyncEngine.progressDone = progressCounter.incrementAndGet()
+        showProgress(progressCounter.incrementAndGet())
     }
 
     /**
@@ -402,19 +412,27 @@ internal object SyncRun {
                 }
             }
             val left = batches - r.batchesDone
-            if (left > 0) SyncEngine.progressDone = progressCounter.addAndGet(left)
+            if (left > 0) showProgress(progressCounter.addAndGet(left))
         }
 
         if (Store.parallelAccounts && active.size > 1 && !dryRun) {
-            log("Sending to ${active.size} Simkl accounts at the same time (each account has its own Simkl limits).")
+            // At most 2 accounts at the same time, started 0.8 s apart: Simkl flags 3 or more requests per second from
+            // one connection as a burst and can block writes, and it asks apps not to parallelize more than needed.
+            log("Sending to ${active.size} Simkl accounts, at most $MAX_PARALLEL at the same time (each account has its own Simkl limits).")
             val stopHit = AtomicBoolean(false)
+            val gate = Semaphore(MAX_PARALLEL)
             val threads = ArrayList<Thread>()
-            for (r in active) {
+            for ((i, r) in active.withIndex()) {
                 val t = Thread({
                     val me = Thread.currentThread()
                     Cancel.addHelper(me)
                     try {
-                        sendOne(r)
+                        while (!gate.tryAcquire(200L, TimeUnit.MILLISECONDS)) SyncEngine.checkStop()
+                        try {
+                            sendOne(r)
+                        } finally {
+                            gate.release()
+                        }
                     } catch (e: StopRequested) {
                         stopHit.set(true)
                     } catch (e: Exception) {
@@ -425,6 +443,7 @@ internal object SyncRun {
                 }, "sync-" + r.acc.label)
                 threads.add(t)
                 t.start()
+                if (i < active.size - 1) Cancel.sleep(800L)
             }
             for (t in threads) t.join()
             if (stopHit.get()) throw StopRequested()

@@ -1,5 +1,6 @@
 package com.orewa.traktsimklsync.net.http
 
+import org.json.JSONObject
 import java.net.URL
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -25,6 +26,23 @@ object Guard {
         "/users/me/collection/shows", "/users/me/favorites", "/users/me/lists"
     )
     private val TRAKT_LIST_ITEMS = Regex("^/users/me/lists/[0-9]+/items\$")
+
+    /**
+     * AniList is a GraphQL API: reads and writes are both POSTs to the same address, so the address alone cannot tell
+     * them apart. The body of a request to it must be a plain "query" document, never a "mutation".
+     */
+    fun checkBody(url: String, body: Any?) {
+        if (!url.startsWith("https://graphql.anilist.co")) return
+        val doc = try {
+            JSONObject(body?.toString() ?: "").optString("query", "")
+        } catch (e: Exception) {
+            ""
+        }
+        val t = doc.trimStart()
+        if (!t.startsWith("query") || t.contains("mutation", ignoreCase = true)) {
+            throw SyncError("Blocked: this app only sends read queries to AniList.")
+        }
+    }
 
     fun check(method: String, url: String) {
         val u = URL(url)

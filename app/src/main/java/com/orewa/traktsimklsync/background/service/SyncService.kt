@@ -54,6 +54,16 @@ class SyncService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /**
+     * Android 15+: a dataSync foreground service may run 6 hours in 24. When that is used up Android calls this and the
+     * service has a few seconds to stop (otherwise the app is killed). Progress is saved after every batch.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Diag.line("service", "onTimeout: the 6-hour foreground limit was reached")
+        SyncEngine.cancel()
+        stopSelf()
+    }
+
     private fun goForeground() {
         val first = Notifier.progress(this, "Starting...", SyncEngine.progressDone, SyncEngine.progressTotal)
         if (Build.VERSION.SDK_INT >= 29) {
@@ -73,7 +83,19 @@ class SyncService : Service() {
         Diag.init(this)
         Diag.line("service", "onStartCommand owning=$owning")
         Notifier.ensureChannels(this)
-        goForeground()
+        try {
+            goForeground()
+        } catch (e: Exception) {
+            // Android 15+: when the 6 hours a day for syncs are used up, Android refuses a new foreground service.
+            Diag.line("service", "could not start in the foreground: $e")
+            Notifier.result(
+                this, "Sync could not start",
+                "Android allows background syncs 6 hours a day and that is used up. Open the app and tap Sync now.",
+                problem = true
+            )
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (owning) {
             // A second start while this service is already syncing: leave the running sync alone.
             return START_NOT_STICKY

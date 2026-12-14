@@ -9,12 +9,12 @@ def runNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
 
 android {
     namespace 'com.orewa.traktsimklsync'
-    compileSdk 34
+    compileSdk 35
 
     defaultConfig {
         applicationId "com.orewa.traktsimklsync"
         minSdk 24
-        targetSdk 34
+        targetSdk 35
         versionCode runNumber
         versionName "1.1"
     }

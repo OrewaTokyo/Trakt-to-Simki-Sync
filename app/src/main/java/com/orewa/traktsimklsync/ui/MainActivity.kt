@@ -18,6 +18,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.EditText
@@ -180,6 +181,18 @@ class MainActivity : Activity(), Actions {
         root.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(kit.thinLine(), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, kit.dp(1)))
         root.addView(nav, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        if (Build.VERSION.SDK_INT >= 35) {
+            // Apps that target Android 15 are drawn edge-to-edge: keep the content clear of the status bar, the gesture
+            // bar and the keyboard (the bottom bar keeps its colour behind the gesture bar).
+            root.setOnApplyWindowInsetsListener { _, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                val keyboard = ime.bottom > bars.bottom
+                root.setPadding(bars.left, bars.top, bars.right, if (keyboard) ime.bottom else 0)
+                nav.setPadding(0, 0, 0, if (keyboard) 0 else bars.bottom)
+                WindowInsets.CONSUMED
+            }
+        }
         setContentView(root)
 
         selectTab(tab)

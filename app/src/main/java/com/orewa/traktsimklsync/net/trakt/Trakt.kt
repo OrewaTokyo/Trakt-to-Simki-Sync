@@ -80,14 +80,46 @@ object Trakt {
         Store.traktAccess
     }
 
+    // Trakt allows about 500 GET calls per 5 minutes per app. Every Trakt read goes through [throttle], which waits
+    // when 450 have been made in the last 5 minutes, so a big library plus a backup never runs into a 429.
+    private const val WINDOW_MS = 300000L
+    private const val MAX_IN_WINDOW = 450
+    private val recent = java.util.ArrayDeque<Long>()
+
+    private fun throttle() {
+        var warned = false
+        while (true) {
+            Cancel.check()
+            var wait = 0L
+            synchronized(recent) {
+                val now = System.currentTimeMillis()
+                while (recent.isNotEmpty() && now - recent.peekFirst() >= WINDOW_MS) recent.pollFirst()
+                if (recent.size < MAX_IN_WINDOW) {
+                    recent.addLast(now)
+                } else {
+                    wait = WINDOW_MS - (now - recent.peekFirst()) + 50L
+                }
+            }
+            if (wait == 0L) return
+            if (!warned) {
+                warned = true
+                com.orewa.traktsimklsync.core.engine.SyncEngine.log(
+                    "Waiting up to ${wait / 1000L} s: Trakt allows about 500 reads per 5 minutes and this app is near that."
+                )
+            }
+            Cancel.sleep(minOf(wait, 5000L))
+        }
+    }
+
     private fun get(path: String): Resp {
         for (attempt in 0..1) {
+            throttle()
             val token = ensureToken(attempt == 1)
             val r = Net.call("GET", API + path, headers(token))
             if (r.status == 401 && attempt == 0) continue
             if (r.status == 429) {
                 val wait = r.header("retry-after") ?: "a few"
-                throw SyncError("Trakt is rate limiting this app (about 1000 reads per 5 minutes). Try again in $wait seconds.")
+                throw SyncError("Trakt is rate limiting this app (Trakt allows about 500 reads per 5 minutes). Try again in $wait seconds.")
             }
             if (r.status != 200) throw SyncError("Trakt $path returned ${r.status}: ${r.body.take(200)}")
             return r
@@ -101,12 +133,13 @@ object Trakt {
      */
     fun readRaw(path: String): Resp {
         for (attempt in 0..1) {
+            throttle()
             val token = ensureToken(attempt == 1)
             val r = Net.call("GET", API + path, headers(token))
             if (r.status == 401 && attempt == 0) continue
             if (r.status == 429) {
                 val wait = r.header("retry-after") ?: "a few"
-                throw SyncError("Trakt is rate limiting this app (about 1000 reads per 5 minutes). Try again in $wait seconds.")
+                throw SyncError("Trakt is rate limiting this app (Trakt allows about 500 reads per 5 minutes). Try again in $wait seconds.")
             }
             return r
         }
@@ -116,12 +149,13 @@ object Trakt {
     /** One streamed GET with login renewal and rate-limit handling. Returns the answer with its pagination header. */
     private fun <T> getStreamPage(path: String, parse: (java.io.InputStream) -> T): StreamResult<T> {
         for (attempt in 0..1) {
+            throttle()
             val token = ensureToken(attempt == 1)
             val r = Net.getStream(API + path, headers(token), parse)
             if (r.status == 401 && attempt == 0) continue
             if (r.status == 429) {
                 val wait = r.retryAfter ?: "a few"
-                throw SyncError("Trakt is rate limiting this app (about 1000 reads per 5 minutes). Try again in $wait seconds.")
+                throw SyncError("Trakt is rate limiting this app (Trakt allows about 500 reads per 5 minutes). Try again in $wait seconds.")
             }
             if (r.status != 200 || r.value == null) throw SyncError("Trakt $path returned ${r.status}")
             return r

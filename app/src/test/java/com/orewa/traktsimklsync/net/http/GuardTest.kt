@@ -100,4 +100,27 @@ class GuardTest {
         assertFalse(allowed("POST", "https://www.googleapis.com/upload/drive/v3/files"))
         assertFalse(allowed("POST", "https://oauth2.googleapis.com/token"))
     }
+
+    private fun bodyBlocked(url: String, body: Any?): Boolean =
+        try {
+            Guard.checkBody(url, body)
+            false
+        } catch (e: SyncError) {
+            true
+        }
+
+    @Test
+    fun aniListBodiesMustBeReadQueries() {
+        val url = "https://graphql.anilist.co"
+        val read = org.json.JSONObject().put("query", "query(\$user: String) { MediaListCollection(userName: \$user) { hasNextChunk } }")
+        assertFalse(bodyBlocked(url, read))
+        val write = org.json.JSONObject().put("query", "mutation { DeleteMediaListEntry(id: 1) { deleted } }")
+        assertTrue(bodyBlocked(url, write))
+        val sneaky = org.json.JSONObject().put("query", "query { x } mutation { SaveMediaListEntry(id: 1) { id } }")
+        assertTrue(bodyBlocked(url, sneaky))
+        assertTrue(bodyBlocked(url, org.json.JSONObject().put("variables", "{}")))
+        assertTrue(bodyBlocked(url, null))
+        // other hosts are not looked at here
+        assertFalse(bodyBlocked("https://api.simkl.com/sync/history", write))
+    }
 }

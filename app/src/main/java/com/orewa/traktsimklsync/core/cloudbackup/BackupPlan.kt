@@ -18,7 +18,7 @@ object BackupPlan {
     /** Trakt lists that are saved as they come (read-only). File name, Trakt path, what to call it in the log. */
     private val TRAKT_LISTS = listOf(
         Triple("trakt_watched_movies.json", "/users/me/watched/movies", "watched movies"),
-        Triple("trakt_watched_shows.json", "/users/me/watched/shows", "watched shows"),
+        Triple("trakt_watched_shows.json", "/users/me/watched/shows?extended=progress", "watched shows (with episodes)"),
         Triple("trakt_ratings.json", "/users/me/ratings", "ratings"),
         Triple("trakt_watchlist.json", "/users/me/watchlist", "watchlist"),
         Triple("trakt_collection_movies.json", "/users/me/collection/movies", "movie collection"),

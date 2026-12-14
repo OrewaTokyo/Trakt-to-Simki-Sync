@@ -115,6 +115,17 @@ class SimklAccount internal constructor(val id: String, private val p: SharedPre
         }
     val requestsLeftDay: String get() = gs("left_day")
 
+    /** The daily allowance Simkl reports for this user (X-RateLimit-Limit), or 0 until it has been seen. */
+    var requestsLimit: Int
+        get() = p.getInt("daily_limit", 0)
+        set(v) {
+            if (v > 0) p.edit().putInt("daily_limit", v).apply()
+        }
+
+    /** The daily allowance: what Simkl reported, else what the plan normally gets. */
+    val dailyAllowance: Int
+        get() = if (requestsLimit > 0) requestsLimit else com.orewa.traktsimklsync.net.simkl.Simkl.dailyQuota(plan)
+
     // ---- how far Trakt was read for THIS account ----
     /** Trakt's "last watched" marker from this account's last COMPLETE sync; lets us skip re-reading history. */
     var traktHistoryStamp: String

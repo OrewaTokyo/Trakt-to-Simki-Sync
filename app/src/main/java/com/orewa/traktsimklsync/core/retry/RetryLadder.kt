@@ -35,6 +35,9 @@ class RetryTally {
     var movies = 0
     var episodes = 0
     var left: Int? = null
+
+    /** Simkl requests spent by the retry steps and the piece check in this run (they share a cap). */
+    var requests = 0
 }
 
 /**
@@ -56,6 +59,10 @@ object RetryLadder {
         var stopped = false
         for (step in RetryShape.STEPS) {
             if (pending.isEmpty() || stopped) break
+            if (tally.requests >= MAX_REQUESTS) {
+                SyncEngine.log("The retry steps used $MAX_REQUESTS Simkl requests this run; the rest wait for the next try.")
+                break
+            }
             val attempts = ArrayList<Attempt>()
             val flip = step.endsWith(RetryShape.FLIP)
             for (ri in pending) {
@@ -96,6 +103,9 @@ object RetryLadder {
 
     private const val GROUP_EPISODES = 600
     private const val PROBE_MIN_EPISODES = 30
+
+    /** Most Simkl requests the retry steps may use per account and run (the daily allowance is 500 on a free account). */
+    const val MAX_REQUESTS = 40
 
     /**
      * Sends one step. A step with more than 600 episodes in all would need several Simkl requests, and most of those
@@ -190,6 +200,7 @@ object RetryLadder {
             val payload = JSONObject()
             for ((name, arr) in buckets) payload.put(name, arr)
             val sendStart = System.currentTimeMillis()
+            tally.requests++
             val r = Simkl.postHistory(acc, payload)
             Diag.sendMs = Diag.sendMs + (System.currentTimeMillis() - sendStart)
             val o = r.obj()

@@ -136,9 +136,16 @@ object Simkl {
         val token = ensureToken(acc)
         val url = BASE + "/users/settings?client_id=" + Net.enc(acc.clientId) +
             "&app-name=" + Net.APP_NAME + "&app-version=" + Net.APP_VERSION
-        pace(acc)
-        counted(acc)
-        val r = Usage.forAccount(acc.id) { Net.call("POST", url, mapOf("Authorization" to "Bearer $token"), json = JSONObject()) }
+        val auth = mapOf("Authorization" to "Bearer $token")
+        // Simkl's docs list GET /users/settings (older docs used POST): ask with GET, and use POST only if Simkl says 405.
+        var r = Usage.forAccount(acc.id) { Net.call("GET", url, auth) }
+        if (r.status == 405) {
+            pace(acc)
+            counted(acc)
+            r = Usage.forAccount(acc.id) { Net.call("POST", url, auth, json = JSONObject()) }
+        }
+        r.header("x-ratelimit-limit")?.toIntOrNull()?.let { acc.requestsLimit = it }
+        r.header("x-ratelimit-remaining")?.toIntOrNull()?.let { acc.requestsLeft = it }
         val o = r.obj()
         if (r.status != 200 || o == null) return null
         val acc = o.optJSONObject("account") ?: return null
@@ -159,6 +166,7 @@ object Simkl {
             adapt(acc, r.status)
             val left = r.header("x-ratelimit-remaining")?.toIntOrNull()
             if (left != null) acc.requestsLeft = left
+            r.header("x-ratelimit-limit")?.toIntOrNull()?.let { acc.requestsLimit = it }
             if (r.status == 401 && attempt == 0) continue
             if (r.status == 429 && r.body.contains("limit_exceeded")) {
                 val secs = r.header("retry-after")?.toLongOrNull()

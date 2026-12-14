@@ -224,12 +224,13 @@ object SyncEngine {
             logVersion++
         }
         val marked = kind == "sync" || kind == "repair"
-        if (marked) {
-            noteInterruptedRun()
-            Store.interruptedRun = kind
-        }
         Thread {
             Cancel.worker = Thread.currentThread()
+            // Written here, not on the calling (main) thread: the marker is saved straight to disk.
+            if (marked) {
+                noteInterruptedRun()
+                Store.interruptedRun = kind
+            }
             val startedMs = System.currentTimeMillis()
             var result = SyncResult(false, "Failed", 0, 0)
             try {

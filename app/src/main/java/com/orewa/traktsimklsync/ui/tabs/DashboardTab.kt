@@ -197,8 +197,16 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         // ---- API usage today ----
         // Every connected Simkl account has its own daily allowance: the bar compares all Simkl requests with their sum.
         val counted: List<SimklAccount> = if (acc != null) listOf(acc) else accounts.filter { it.connected }.ifEmpty { accounts }
-        val quota = if (counted.isEmpty()) Simkl.dailyQuota("") else counted.sumOf { Simkl.dailyQuota(it.plan) }
-        val used = todayUse.simkl
+        val quota = if (counted.isEmpty()) Simkl.dailyQuota("") else counted.sumOf { it.dailyAllowance }
+        // Simkl counts every app a user has connected. When Simkl has told us how many are left today, "used" is the
+        // allowance minus that, so requests made by other apps show up too.
+        var usedTotal = 0
+        var allKnown = counted.isNotEmpty()
+        for (a in counted) {
+            if (a.requestsLeftDay == day && a.requestsLeft >= 0) usedTotal += maxOf(0, a.dailyAllowance - a.requestsLeft) else allKnown = false
+        }
+        val used = if (allKnown) maxOf(todayUse.simkl, usedTotal) else todayUse.simkl
+        val others = if (allKnown && usedTotal > todayUse.simkl) usedTotal - todayUse.simkl else 0
         val frac = if (quota > 0) used * 100 / quota else 0
         simklBig.text = "$used / $quota"
         simklBar.progress = minOf(100, frac)
@@ -218,9 +226,10 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         }
         val reported = if (leftKnown > 0) " Simkl itself reports $leftSum left" + (if (counted.size > 1) " (all accounts)." else ".") else ""
         simklSub.text = "$frac% of the $planText daily allowance used. Resets at midnight US Eastern.$reported" +
+            (if (others > 0) " About $others of the used requests came from other apps connected to the same Simkl account." else "") +
             (if (todayUse.failed > 0) " ${todayUse.failed} request(s) failed today." else "")
         traktBig.text = todayUse.trakt.toString() + " reads"
-        traktSub.text = "Trakt allows about 1000 reads per 5 minutes; a full history read is roughly 15. " +
+        traktSub.text = "Trakt allows about 500 reads per 5 minutes; the app paces itself under that. " +
             "All of them are read-only."
 
         // ---- chart ----

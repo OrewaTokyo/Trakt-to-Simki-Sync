@@ -41,7 +41,7 @@ object Salvage {
     private const val GROUP_EPISODES = 600
 
     /** Most Simkl requests one salvage run may use (Simkl's daily limit is shared with the normal sync). */
-    private const val MAX_REQUESTS = 60
+    private const val MAX_REQUESTS = 40
 
     internal fun seasonSegs(ri: RetryItem): List<Seg> {
         val out = ArrayList<Seg>()
@@ -221,6 +221,7 @@ object Salvage {
             val payload = JSONObject()
             payload.put("shows", arr)
             budget[0] = budget[0] - 1
+            tally.requests++
             val r = Simkl.postHistory(acc, payload)
             val o = r.obj()
             for (sg in group) sent.add(sg.id)

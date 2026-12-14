@@ -36,6 +36,18 @@ object AniList {
         }
     """.trimIndent()
 
+    // AniList's docs say 90 requests a minute, but the API has been running "degraded" at 30. Stay under the lower
+    // figure (and under whatever its X-RateLimit-Limit header says), across both lists of one backup.
+    private const val MIN_GAP_MS = 2100L
+    @Volatile private var gapMs = MIN_GAP_MS
+    @Volatile private var lastCallMs = 0L
+
+    private fun pace() {
+        val wait = gapMs - (System.currentTimeMillis() - lastCallMs)
+        if (wait > 0L) Cancel.sleep(wait)
+        lastCallMs = System.currentTimeMillis()
+    }
+
     /** Writes the list of [type] ("ANIME" or "MANGA") to [w] as one JSON object. Returns how many entries it holds. */
     fun write(user: String, token: String, type: String, w: Writer): Int {
         val o = fetchType(user, token, type)
@@ -101,7 +113,11 @@ object AniList {
             val payload = JSONObject()
             payload.put("query", QUERY)
             payload.put("variables", vars)
+            pace()
             val r = Net.call("POST", URL, headers, json = payload)
+            lastCallMs = System.currentTimeMillis()
+            val limit = r.header("x-ratelimit-limit")?.toIntOrNull()
+            if (limit != null && limit > 0) gapMs = maxOf(MIN_GAP_MS, 60000L / limit + 100L)
             val o = r.obj()
             if (r.status != 200 || o == null || o.isNull("data")) throw problem(r, user)
             val coll = o.getJSONObject("data").optJSONObject("MediaListCollection")
@@ -109,7 +125,6 @@ object AniList {
             mergeLists(merged, coll.optJSONArray("lists") ?: JSONArray())
             if (!coll.optBoolean("hasNextChunk", false)) break
             chunk++
-            Cancel.sleep(700L) // AniList allows about 90 requests a minute
         }
         val out = JSONObject()
         out.put("user", user)
