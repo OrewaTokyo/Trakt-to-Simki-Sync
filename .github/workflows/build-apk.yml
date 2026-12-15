@@ -11,6 +11,9 @@ on:
       - "gradle.properties"
       - ".github/workflows/build-apk.yml"
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -122,3 +125,14 @@ jobs:
         with:
           name: TraktSimklSync-apk
           path: ${{ env.APK_PATH }}
+
+      # Every good build on main is also published as a GitHub Release (APK attached, the commit message as notes),
+      # so the latest APK has a stable download link. Remove this step if you do not want releases.
+      - name: Publish a GitHub Release
+        if: success() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          NOTES="$(git log -1 --pretty=%B)"
+          gh release create "$TAG" "$APK_PATH" --target "$GITHUB_SHA" --title "Build ${{ github.run_number }}" --notes "$NOTES"
