@@ -189,6 +189,22 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         kit.addDivider(options, 0, 0)
         options.addView(
             kit.switchRow(
+                "Also send ratings after every sync",
+                "Your Trakt ratings (1-10) go to every Simkl account after a good sync. Only new or changed ratings are sent.",
+                Store.syncRatingsWithSync
+            ) { Store.syncRatingsWithSync = it }
+        )
+        kit.addDivider(options, 0, 0)
+        options.addView(
+            kit.switchRow(
+                "Also send the watchlist after every sync",
+                "Your Trakt watchlist goes to every Simkl account as Plan to watch. Only new titles are sent.",
+                Store.syncWatchlistWithSync
+            ) { Store.syncWatchlistWithSync = it }
+        )
+        kit.addDivider(options, 0, 0)
+        options.addView(
+            kit.switchRow(
                 "Retry unmatched titles",
                 "If Simkl can't match a title, try other forms Simkl accepts (Trakt's episode ids, other season numbering, no specials, Simkl's anime list, one id at a time, title and year). Check one on Simkl afterwards.",
                 Store.rescueAnime
@@ -202,11 +218,35 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
                 if (it) act.askNotifications()
             }
         )
-        kit.addDivider(options, 0, 0)
+        kit.addDivider(options, 0, 12)
+        options.addView(kit.text("Auto-sync every", 15f, pal.fg, false))
+        val every = listOf("6 hours", "12 hours", "24 hours")
+        val everySel = if (Store.autoIntervalHours == 6) 0 else if (Store.autoIntervalHours == 12) 1 else 2
+        options.addView(
+            kit.segmented(every, everySel) {
+                Store.autoIntervalHours = if (it == 0) 6 else if (it == 1) 12 else 24
+                AutoSync.apply(kit.ctx, true)
+            }.view,
+            kit.lp(8, 0)
+        )
+        kit.addDivider(options, 12, 0)
         options.addView(
             kit.switchRow("Auto-sync on Wi-Fi only", "", Store.autoWifiOnly) {
                 Store.autoWifiOnly = it
                 AutoSync.apply(kit.ctx, true)
+            }
+        )
+        kit.addDivider(options, 0, 0)
+        options.addView(
+            kit.switchRow("Auto-sync only while charging", "Saves battery; the sync waits until the phone is plugged in.", Store.autoCharging) {
+                Store.autoCharging = it
+                AutoSync.apply(kit.ctx, true)
+            }
+        )
+        kit.addDivider(options, 0, 0)
+        options.addView(
+            kit.switchRow("Quiet auto-sync", "No notification after an auto-sync that found nothing new. Problems are always shown.", Store.autoQuietNoChange) {
+                Store.autoQuietNoChange = it
             }
         )
         kit.addDivider(options, 0, 12)

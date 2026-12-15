@@ -44,7 +44,8 @@ class GuardTest {
     fun traktBackupReadsAreAllowedButOnlyAsGets() {
         for (p in listOf(
             "/users/me/ratings", "/users/me/watchlist", "/users/me/collection/movies",
-            "/users/me/collection/shows", "/users/me/favorites", "/users/me/lists", "/users/me/lists/12345/items"
+            "/users/me/collection/shows", "/users/me/favorites", "/users/me/lists", "/users/me/lists/12345/items",
+            "/users/me/stats"
         )) {
             assertTrue(p, allowed("GET", "https://api.trakt.tv$p?page=1&limit=100"))
             assertFalse(p, allowed("POST", "https://api.trakt.tv$p"))

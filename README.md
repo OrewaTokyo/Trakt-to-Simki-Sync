@@ -177,6 +177,41 @@ Set it up under **Settings > Anime backup** (everything is optional; a service y
 - The run appears in the Dashboard history as *Anime backup*. The AniList token is encrypted with the Android Keystore like the
   other logins. The *Backup* in Tools (sync memory) does not include these settings.
 
+## Fixing stuck titles by hand
+
+**Tools > Unmatched titles** lists what Simkl could not match. Tap a title to:
+
+- **Match it to a Simkl title:** edit the name, search Simkl's catalog (movies, TV and anime), pick the right result. From then on
+  that title is sent with its Simkl id only, which is the most reliable way to name a title to Simkl. The next sync re-reads Trakt
+  once and sends it.
+- **Ignore it:** its plays are skipped and it is no longer listed. Ignored titles stay on Trakt and are never sent.
+
+The **Rules** button lists your matches and ignored titles; tap one to undo it. Rules are shared by every Simkl account. A title is
+tappable once it has failed in a sync after this update (tap *Retry them now* and sync to refresh the older ones).
+
+## Ratings and watchlist
+
+**Tools > Ratings and watchlist** sends your Trakt ratings (1-10, with their date) and your watchlist (as *Plan to watch*) to every
+connected Simkl account. Trakt is only read (`GET /users/me/ratings`, `/users/me/watchlist`). Each account remembers what it
+already got, so only new titles (or a changed rating) are sent; Simkl overwrites an old rating. Seasons and episodes are not
+sent. Titles you ignore are skipped, and titles you matched by hand are sent with their Simkl id. Turn on *Also send ratings /
+the watchlist after every sync* under Settings > Sync options to do it automatically. Both appear in the Dashboard history.
+
+## More options
+
+- **Auto-sync:** every 6, 12 or 24 hours, optionally on Wi-Fi only and/or only while charging, and a *Quiet auto-sync* switch that
+  skips the notification when nothing new was found (problems are always shown).
+- **Your Trakt in numbers** (Dashboard, *All* view): hours watched, movies, shows, episodes, days of viewing and ratings from one
+  Trakt read (`GET /users/me/stats`), refreshed with the Refresh button.
+- **Save settings / Load settings** (Tools > Memory): your options (switches, intervals, AniList and MyAnimeList names) and your
+  title rules in a small file, to move to a new phone. Logins, secrets, the Discord webhook and the sync memory are never in it.
+
+## GitHub Releases
+
+The build workflow also publishes every good build on `main` as a GitHub Release (tag `build-<number>`, the APK attached, the last
+commit message as notes), so the newest APK has a stable download link. It needs `permissions: contents: write`, which the
+workflow file declares. The Unzip workflow never changes `.github/`, so copy `.github/workflows/build-apk.yml` by hand.
+
 ## Read-only on Trakt
 
 The app never writes to your Trakt account. Every network request passes one check

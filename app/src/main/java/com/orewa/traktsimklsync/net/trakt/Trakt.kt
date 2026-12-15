@@ -131,6 +131,12 @@ object Trakt {
      * One read for the anime backup: login renewal and rate-limit handling like [get], but the answer is returned whatever
      * its status is, so the caller can react (for example retry with a smaller page size).
      */
+    /** Your totals (plays, minutes watched, ratings...) from Trakt, or null when Trakt does not answer. One read. */
+    fun stats(): org.json.JSONObject? {
+        val r = readRaw("/users/me/stats")
+        return if (r.status == 200) r.obj() else null
+    }
+
     fun readRaw(path: String): Resp {
         for (attempt in 0..1) {
             throttle()

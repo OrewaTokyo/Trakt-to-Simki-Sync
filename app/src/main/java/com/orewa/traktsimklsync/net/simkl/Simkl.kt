@@ -186,6 +186,40 @@ object Simkl {
 
     fun postHistory(acc: SimklAccount, body: JSONObject): Resp = postApi(acc, "/sync/history", "", body)
 
+    /** Rates movies / shows (body: movies[], shows[] with rating 1-10, ids, rated_at). Re-rating overwrites. */
+    fun postRatings(acc: SimklAccount, body: JSONObject): Resp = postApi(acc, "/sync/ratings", "", body)
+
+    /** Puts movies / shows on a list (body items carry "to": "plantowatch" and ids). */
+    fun postAddToList(acc: SimklAccount, body: JSONObject): Resp = postApi(acc, "/sync/add-to-list", "", body)
+
+    /** A title found by [search]. [kind] is "movie", "tv" or "anime". */
+    class SearchHit(val simkl: Int, val title: String, val year: Int, val kind: String)
+
+    /**
+     * Looks a title up in Simkl's catalog by name (public search: only the Client ID is needed). A movie is searched
+     * among movies; a show among TV shows and anime. Returns an empty list when nothing is found or Simkl is not reachable.
+     */
+    fun search(acc: SimklAccount, query: String, movie: Boolean): List<SearchHit> {
+        val out = ArrayList<SearchHit>()
+        val kinds = if (movie) listOf("movie") else listOf("tv", "anime")
+        for (kind in kinds) {
+            Cancel.check()
+            val url = BASE + "/search/" + kind + "?q=" + Net.enc(query) + "&limit=8&client_id=" + Net.enc(acc.clientId) +
+                "&app-name=" + Net.APP_NAME + "&app-version=" + Net.APP_VERSION
+            val r = Usage.forAccount(acc.id) { Net.call("GET", url) }
+            val arr = r.arr() ?: continue
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val ids = o.optJSONObject("ids")
+                var id = ids?.optInt("simkl", 0) ?: 0
+                if (id <= 0) id = ids?.optInt("simkl_id", 0) ?: 0
+                if (id <= 0) continue
+                out.add(SearchHit(id, o.optString("title", ""), o.optInt("year", 0), kind))
+            }
+        }
+        return out
+    }
+
     /** Looks up watched status for up to 100 titles (Verify). Totals only, no per-episode detail. */
     fun lookupWatched(acc: SimklAccount, items: JSONArray): Resp = postApi(acc, "/sync/watched", "&extended=counters", items)
 }

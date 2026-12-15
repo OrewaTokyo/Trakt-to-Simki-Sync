@@ -34,6 +34,7 @@ object Store {
         SimklAccounts.init(app)
         com.orewa.traktsimklsync.data.export.LetterboxdExport.init(app)
         com.orewa.traktsimklsync.data.export.CloudBackupExport.init(app)
+        TitleRules.init(app)
     }
 
     /** Older versions saved secrets as plain text. Encrypt them once. */
@@ -161,6 +162,14 @@ object Store {
             p.edit().putString("interrupted_run", v).commit()
         }
 
+    /** Also send ratings / the watchlist to Simkl after every successful sync. */
+    var syncRatingsWithSync: Boolean
+        get() = gb("sync_ratings", false)
+        set(v) = pb("sync_ratings", v)
+    var syncWatchlistWithSync: Boolean
+        get() = gb("sync_watchlist", false)
+        set(v) = pb("sync_watchlist", v)
+
     /** Retry unmatched titles in other forms Simkl accepts. */
     var rescueAnime: Boolean
         get() = gb("rescue_anime", true)
@@ -170,6 +179,33 @@ object Store {
     var autoSync: Boolean
         get() = gb("auto_sync", false)
         set(v) = pb("auto_sync", v)
+
+    /** The last answer of Trakt's /users/me/stats (JSON text) and when it was read (seconds); shown on the dashboard. */
+    var traktStats: String
+        get() = gs("trakt_stats")
+        set(v) = ps("trakt_stats", v)
+    var traktStatsAt: Long
+        get() = p.getLong("trakt_stats_at", 0L)
+        set(v) {
+            p.edit().putLong("trakt_stats_at", v).apply()
+        }
+
+    /** Hours between auto-syncs: 6, 12 or 24. */
+    var autoIntervalHours: Int
+        get() = p.getInt("auto_interval_h", 24).let { if (it == 6 || it == 12) it else 24 }
+        set(v) {
+            p.edit().putInt("auto_interval_h", v).apply()
+        }
+
+    /** Auto-sync only while the phone is charging. */
+    var autoCharging: Boolean
+        get() = gb("auto_charging", false)
+        set(v) = pb("auto_charging", v)
+
+    /** No notification after an auto-sync that found nothing new (problems are always shown). */
+    var autoQuietNoChange: Boolean
+        get() = gb("auto_quiet", false)
+        set(v) = pb("auto_quiet", v)
 
     /** Auto-sync only on unmetered networks (Wi-Fi). */
     var autoWifiOnly: Boolean

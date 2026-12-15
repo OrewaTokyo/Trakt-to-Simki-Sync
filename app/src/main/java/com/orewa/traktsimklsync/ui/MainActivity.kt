@@ -31,7 +31,12 @@ import com.orewa.traktsimklsync.background.service.SyncService
 import com.orewa.traktsimklsync.core.cloudbackup.BackupPlan
 import com.orewa.traktsimklsync.core.engine.SyncEngine
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
+import com.orewa.traktsimklsync.net.simkl.Simkl
+import com.orewa.traktsimklsync.data.store.TitleRules
+import com.orewa.traktsimklsync.data.accounts.SimklAccount
+import com.orewa.traktsimklsync.core.retry.UnmatchedMeta
 import com.orewa.traktsimklsync.data.backup.Backup
+import com.orewa.traktsimklsync.data.backup.SettingsExport
 import com.orewa.traktsimklsync.data.export.CloudBackupExport
 import com.orewa.traktsimklsync.data.export.LetterboxdExport
 import com.orewa.traktsimklsync.data.store.RunLog
@@ -68,6 +73,8 @@ class MainActivity : Activity(), Actions {
         private const val REQ_CSV = 204
         private const val REQ_LETTERBOXD = 205
         private const val REQ_CLOUD = 206
+        private const val REQ_SETTINGS_EXPORT = 207
+        private const val REQ_SETTINGS_IMPORT = 208
         const val ACTION_SYNC_NOW = "com.orewa.traktsimklsync.SYNC_NOW"
         const val ACTION_PREVIEW = "com.orewa.traktsimklsync.PREVIEW"
         private const val STATE_TAB = "tab"
@@ -601,9 +608,13 @@ class MainActivity : Activity(), Actions {
         }
     }
 
+    /** A title Simkl could not match, with the key the sync uses for it (so it can be matched by hand or ignored). */
+    private class UnmatchedRow(val acc: SimklAccount, val key: String, val label: String, val plays: Int)
+
     override fun showUnmatched() {
         val all = SimklAccounts.all()
-        val sb = StringBuilder()
+        val rows = ArrayList<UnmatchedRow>()
+        val plain = StringBuilder()
         var count = 0
         var waiting = 0
         for (a in all) {
@@ -611,24 +622,170 @@ class MainActivity : Activity(), Actions {
             if (m.isEmpty()) continue
             count += m.size
             waiting += a.files.loadUnmatchedMeta().size
-            if (sb.isNotEmpty()) sb.append("\n")
-            if (all.size > 1) sb.append("== ").append(a.label).append(" ==\n")
+            if (plain.isNotEmpty()) plain.append("\n")
+            if (all.size > 1) plain.append("== ").append(a.label).append(" ==\n")
+            val keyOf = HashMap<String, String>()
+            for ((k, l) in a.files.loadUnmatchedKeys()) keyOf[l] = k
             for (e in m.entries.sortedByDescending { it.value }) {
-                sb.append("\u2022 ").append(e.key).append(" - ").append(e.value).append(" plays\n")
+                plain.append("\u2022 ").append(e.key).append(" - ").append(e.value).append(" plays\n")
+                val k = keyOf[e.key]
+                if (k != null) rows.add(UnmatchedRow(a, k, e.key, e.value))
             }
         }
         if (count == 0) {
-            toast("No unmatched titles.")
+            if (TitleRules.matchList().isNotEmpty() || TitleRules.ignoredList().isNotEmpty()) showTitleRules() else toast("No unmatched titles.")
             return
         }
-        val body = sb.toString().trim()
-        AlertDialog.Builder(this)
-            .setTitle("Simkl could not match ($count)")
-            .setMessage(body + (if (waiting > 0) "\n\n$waiting title(s) are waiting before their next automatic try." else ""))
-            .setPositiveButton("Share") { _, _ -> shareText("Unmatched titles", body) }
+        val body = plain.toString().trim()
+        val b = AlertDialog.Builder(this).setTitle("Simkl could not match ($count)")
+        if (rows.isNotEmpty()) {
+            val items = rows.map { it.label + " - " + it.plays + " plays" + (if (all.size > 1) "  (" + it.acc.label + ")" else "") }.toTypedArray()
+            b.setItems(items) { _, i -> chooseTitleAction(rows[i]) }
+        } else {
+            b.setMessage(
+                body + "\n\nTo match a title by hand or ignore it, tap Retry them now and sync once: the titles that still fail become tappable here." +
+                    (if (waiting > 0) "\n\n$waiting title(s) are waiting before their next automatic try." else "")
+            )
+        }
+        b.setPositiveButton("Rules") { _, _ -> showTitleRules() }
             .setNeutralButton("Copy") { _, _ -> copyText("Unmatched titles", body) }
             .setNegativeButton("Close", null)
             .show()
+    }
+
+    private fun chooseTitleAction(row: UnmatchedRow) {
+        AlertDialog.Builder(this)
+            .setTitle(row.label)
+            .setItems(arrayOf("Match to a Simkl title...", "Ignore this title (never send it)")) { _, which ->
+                if (which == 0) searchDialog(row) else ignoreTitle(row)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun ignoreTitle(row: UnmatchedRow) {
+        TitleRules.ignore(row.key, row.label)
+        for (a in SimklAccounts.all()) {
+            val titles = a.files.loadUnmatchedTitles()
+            if (titles.remove(row.label) != null) a.files.saveUnmatchedTitles(titles)
+            val keys = a.files.loadUnmatchedKeys()
+            if (keys.remove(row.key) != null) a.files.saveUnmatchedKeys(keys)
+            val meta = a.files.loadUnmatchedMeta()
+            if (meta.remove(row.key) != null) a.files.saveUnmatchedMeta(meta)
+        }
+        toast("Ignored: " + row.label)
+        render()
+    }
+
+    private fun searchDialog(row: UnmatchedRow) {
+        val input = EditText(this)
+        input.setText(row.label.replace(Regex("\\s*\\(\\d{4}\\)\\s*\$"), ""))
+        input.setSelection(input.text.length)
+        AlertDialog.Builder(this)
+            .setTitle("Search Simkl")
+            .setMessage("Check the name, then search Simkl's catalog.")
+            .setView(input)
+            .setPositiveButton("Search") { _, _ -> runSearch(row, input.text.toString().trim()) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun runSearch(row: UnmatchedRow, query: String) {
+        if (query.isEmpty()) return
+        toast("Searching Simkl...")
+        Thread {
+            val hits = try {
+                Simkl.search(row.acc, query, row.key.startsWith("movie:"))
+            } catch (e: Exception) {
+                emptyList()
+            }
+            runOnUiThread { showHits(row, hits) }
+        }.start()
+    }
+
+    private fun showHits(row: UnmatchedRow, hits: List<Simkl.SearchHit>) {
+        if (hits.isEmpty()) {
+            toast("Nothing found. Try a shorter name.")
+            searchDialog(row)
+            return
+        }
+        val items = hits.map { it.title + (if (it.year > 0) " (" + it.year + ")" else "") + "  -  " + it.kind + "  -  Simkl " + it.simkl }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Pick the right title")
+            .setItems(items) { _, i -> applyMatch(row, hits[i]) }
+            .setNegativeButton("Back") { _, _ -> searchDialog(row) }
+            .show()
+    }
+
+    private fun applyMatch(row: UnmatchedRow, hit: Simkl.SearchHit) {
+        TitleRules.setMatch(row.key, hit.simkl, row.label)
+        // Make the title due for a retry at the next sync, which re-reads the full Trakt history once.
+        for (a in SimklAccounts.all()) {
+            val meta = a.files.loadUnmatchedMeta()
+            if (meta.containsKey(row.key)) {
+                meta[row.key] = UnmatchedMeta(0L, 1)
+                a.files.saveUnmatchedMeta(meta)
+            }
+        }
+        SimklAccounts.resetAllCursors()
+        toast("Saved. The next sync sends it with that Simkl id.")
+        render()
+    }
+
+    /** The titles you matched by hand and the ones you ignore; tap one to undo it. */
+    private fun showTitleRules() {
+        val matches = TitleRules.matchList()
+        val ignored = TitleRules.ignoredList()
+        if (matches.isEmpty() && ignored.isEmpty()) {
+            toast("No matched or ignored titles yet. Tap a title in the unmatched list to add one.")
+            return
+        }
+        val labels = ArrayList<String>()
+        val actions = ArrayList<() -> Unit>()
+        for ((k, m) in matches) {
+            labels.add("Matched: " + m.label + "  ->  Simkl " + m.simkl + "   (tap to remove)")
+            actions.add {
+                TitleRules.removeMatch(k)
+                toast("Match removed.")
+            }
+        }
+        for ((k, l) in ignored) {
+            labels.add("Ignored: " + l + "   (tap to send it again)")
+            actions.add {
+                TitleRules.unignore(k)
+                SimklAccounts.resetAllCursors()
+                toast("It will be sent again at the next sync.")
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Your title rules")
+            .setItems(labels.toTypedArray()) { _, i ->
+                actions[i]()
+                render()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    override fun onSyncLibrary(kind: String) {
+        val what = if (kind == "ratings") "ratings" else "watchlist"
+        confirm(
+            "Send your Trakt $what to every connected Simkl account?\n\nTrakt is only read. Only titles Simkl does not have yet" +
+                (if (kind == "ratings") " (or whose rating changed)" else "") + " are sent.",
+            "Send"
+        ) {
+            askNotifications()
+            startingUntil = System.currentTimeMillis() + 4000L
+            try {
+                SyncService.start(this, false, kind, kind)
+            } catch (e: Exception) {
+                toast("Could not start the background service; sending inside the app instead.")
+                SyncEngine.startLibrary(kind)
+            }
+            ui.postDelayed({ render() }, 4200L)
+            selectTab(TAB_LOG)
+            render()
+        }
     }
 
     override fun onRecheck() {
@@ -662,6 +819,11 @@ class MainActivity : Activity(), Actions {
     override fun pickDiag() = pickSave("trakt-simkl-diagnostics-" + stampName(true) + ".zip", "application/zip", REQ_DIAG)
 
     override fun pickRestore() = pickOpen(REQ_RESTORE)
+
+    override fun pickSettingsExport() =
+        pickSave("trakt-simkl-settings-" + stampName(false) + ".json", "application/json", REQ_SETTINGS_EXPORT)
+
+    override fun pickSettingsImport() = pickOpen(REQ_SETTINGS_IMPORT)
 
     override fun createLetterboxd() {
         if (!Store.traktConnected) {
@@ -823,6 +985,10 @@ class MainActivity : Activity(), Actions {
             writeTo(uri, "Diagnostics file saved.") { Diag.buildZip() }
         } else if (requestCode == REQ_RESTORE) {
             readBackup(uri)
+        } else if (requestCode == REQ_SETTINGS_EXPORT) {
+            writeTo(uri, "Settings saved.") { SettingsExport.export().toByteArray(Charsets.UTF_8) }
+        } else if (requestCode == REQ_SETTINGS_IMPORT) {
+            readSettings(uri)
         }
     }
 
@@ -860,6 +1026,23 @@ class MainActivity : Activity(), Actions {
                 e.message ?: e.toString()
             }
             runOnUiThread { toast(if (err.isEmpty()) okMsg else "Failed: $err") }
+        }.start()
+    }
+
+    private fun readSettings(uri: Uri) {
+        Thread {
+            try {
+                val stream = contentResolver.openInputStream(uri) ?: throw SyncError("Could not open the file.")
+                val text = stream.use { String(it.readBytes(), Charsets.UTF_8) }
+                val n = SettingsExport.apply(text)
+                runOnUiThread {
+                    toast("Loaded $n setting(s) and title rule(s).")
+                    com.orewa.traktsimklsync.background.job.AutoSync.apply(this, true)
+                    recreate()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { toast("Could not load the settings: " + (e.message ?: e.toString())) }
+            }
         }.start()
     }
 

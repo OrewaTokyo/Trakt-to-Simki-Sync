@@ -6,7 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import com.orewa.traktsimklsync.data.store.Store
 
-/** Schedules the "about once a day" background sync (a framework job, no extra libraries). */
+/** Schedules the background sync (every 6, 12 or 24 hours; a framework job, no extra libraries). */
 object AutoSync {
     const val JOB_ID = 7100
 
@@ -19,7 +19,8 @@ object AutoSync {
                     val net = if (Store.autoWifiOnly) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY
                     val info = JobInfo.Builder(JOB_ID, ComponentName(ctx, AutoSyncJob::class.java))
                         .setRequiredNetworkType(net)
-                        .setPeriodic(24L * 60L * 60L * 1000L)
+                        .setPeriodic(Store.autoIntervalHours * 60L * 60L * 1000L)
+                        .setRequiresCharging(Store.autoCharging)
                         .setPersisted(true)
                         .build()
                     js.schedule(info)

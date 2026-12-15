@@ -191,6 +191,10 @@ object SyncEngine {
     fun startLetterboxd(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("letterboxd", "Letterboxd", onDone)
 
     /** Makes the anime backup zip from AniList, MyAnimeList and Trakt data. Reads those services only; Simkl is not used. */
+    /** Sends Trakt ratings ("ratings") or the watchlist ("watchlist") to every connected Simkl account. */
+    fun startLibrary(kind: String, onDone: ((SyncResult) -> Unit)? = null): Boolean =
+        launch(kind, if (kind == "ratings") "Ratings" else "Watchlist", onDone)
+
     fun startCloudBackup(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("cloudbackup", "Anime backup", onDone)
 
     /** If the last sync/repair never finished (the app or Android stopped it), say so in the history and the log. */
@@ -240,6 +244,7 @@ object SyncEngine {
                         "verify" -> VerifyRun.run()
                         "letterboxd" -> LetterboxdRun.run()
                         "cloudbackup" -> CloudBackupRun.run()
+                        "ratings", "watchlist" -> LibraryRun.run(kind)
                         "preview" -> SyncRun.run(true, false)
                         "repair" -> SyncRun.run(false, true)
                         else -> SyncRun.run(false, false, auto = source == "Auto-sync")
@@ -255,6 +260,22 @@ object SyncEngine {
                     log("ERROR: $e")
                     Diag.error("run", e)
                     result = SyncResult(false, e.toString(), 0, 0)
+                }
+                // Ratings and the watchlist can follow every good sync (Settings > Sync options).
+                if (kind == "sync" && result.ok && !result.stopped) {
+                    for (extra in listOf("ratings", "watchlist")) {
+                        val on = if (extra == "ratings") Store.syncRatingsWithSync else Store.syncWatchlistWithSync
+                        if (!on) continue
+                        try {
+                            val more = LibraryRun.run(extra, false)
+                            if (!more.ok) log("The $extra sync had a problem: ${more.message}")
+                        } catch (e: StopRequested) {
+                            log("Stopped.")
+                            break
+                        } catch (e: Exception) {
+                            log("The $extra sync failed: ${e.message ?: e.toString()}")
+                        }
+                    }
                 }
                 // The run is over: Stop must not cut short the report below.
                 Cancel.reset()

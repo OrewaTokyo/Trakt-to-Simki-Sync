@@ -144,6 +144,8 @@ class LogTab(private val kit: UiKit, private val act: Actions) {
         "preview" -> "Preview"
         "letterboxd" -> "Letterboxd file"
         "cloudbackup" -> "Anime backup"
+        "ratings" -> "Ratings sync"
+        "watchlist" -> "Watchlist sync"
         else -> if (r.source == "Auto-sync") "Auto-sync" else "Sync"
     }
 
@@ -153,6 +155,8 @@ class LogTab(private val kit: UiKit, private val act: Actions) {
         "preview" -> "Preview"
         "letterboxd" -> "Letterboxd file"
         "cloudbackup" -> "Anime backup"
+        "ratings" -> "Ratings sync"
+        "watchlist" -> "Watchlist sync"
         else -> "Sync"
     }
 

@@ -112,6 +112,16 @@ class AccountFiles(private val acc: SimklAccount, val dir: File) {
         acc.unmatchedTitleCount = m.size.toLong()
     }
 
+    /** "show:<id>" / "movie:<id>" -> the title's label, for the titles Simkl could not match (so one can be matched by hand). */
+    fun loadUnmatchedKeys(): LinkedHashMap<String, String> = loadPairs("unmatched_keys.txt")
+
+    fun saveUnmatchedKeys(m: Map<String, String>) = savePairs("unmatched_keys.txt", m)
+
+    /** What the ratings / watchlist syncs already sent to this account (so they send only what changed). */
+    fun loadLibrarySet(name: String): HashSet<String> = loadSet(name)
+
+    fun saveLibrarySet(name: String, s: Set<String>) = saveSet(name, s)
+
     /** Per-title wait before the next try ("show:<id>" -> when, how many failures). */
     fun loadUnmatchedMeta(): HashMap<String, UnmatchedMeta> {
         val m = HashMap<String, UnmatchedMeta>()
@@ -163,6 +173,7 @@ class AccountFiles(private val acc: SimklAccount, val dir: File) {
         f("unmatched_ids.txt").delete()
         f("unmatched_titles.txt").delete()
         f("unmatched_meta.txt").delete()
+        f("unmatched_keys.txt").delete()
         f("gap_tried.txt").delete()
         acc.unmatchedCount = 0L
         acc.unmatchedTitleCount = 0L

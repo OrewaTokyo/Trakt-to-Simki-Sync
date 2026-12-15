@@ -8,6 +8,7 @@ import com.orewa.traktsimklsync.core.cloudbackup.BackupPlan
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.export.CloudBackupExport
 import com.orewa.traktsimklsync.data.export.LetterboxdExport
+import com.orewa.traktsimklsync.data.store.TitleRules
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.report.doctor.Check
 import com.orewa.traktsimklsync.ui.Actions
@@ -34,6 +35,8 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
     private val letterboxdInfo: TextView
     private var letterboxdInfoText = "-"
     private val cloudBtn: Button
+    private val ratingsBtn: Button
+    private val watchlistBtn: Button
     private val cloudSaveBtn: Button
     private val cloudInfo: TextView
     private var cloudInfoText = "-"
@@ -95,6 +98,20 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
         lb.addView(kit.rowOf(letterboxdBtn, letterboxdSaveBtn))
         body.addView(lb, kit.lp(0, 12))
 
+        body.addView(kit.sectionLabel("Ratings and watchlist"))
+        val lib = kit.card()
+        lib.addView(kit.cardTitle("Send ratings and watchlist to Simkl"))
+        lib.addView(
+            kit.cardText(
+                "Sends your Trakt ratings (1-10) and your watchlist (as Plan to watch) to every Simkl account. Only what is new or changed is sent, " +
+                    "and Trakt is only read. You can also do it after every sync (Settings > Sync options)."
+            )
+        )
+        ratingsBtn = kit.btn("Send ratings", Kind.TONAL) { act.onSyncLibrary("ratings") }
+        watchlistBtn = kit.btn("Send watchlist", Kind.TONAL) { act.onSyncLibrary("watchlist") }
+        lib.addView(kit.rowOf(ratingsBtn, watchlistBtn))
+        body.addView(lib, kit.lp(0, 12))
+
         body.addView(kit.sectionLabel("Anime backup"))
         val cb = kit.card()
         cb.addView(kit.cardTitle("Back up AniList, MyAnimeList and Trakt"))
@@ -126,6 +143,13 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
         backupBtn = kit.btn("Save backup", Kind.TONAL) { act.pickBackup() }
         restoreBtn = kit.btn("Restore backup", Kind.TONAL) { act.pickRestore() }
         memory.addView(kit.rowOf(backupBtn, restoreBtn))
+        memory.addView(
+            kit.rowOf(
+                kit.btn("Save settings", Kind.TONAL) { act.pickSettingsExport() },
+                kit.btn("Load settings", Kind.TONAL) { act.pickSettingsImport() }
+            ),
+            kit.lp(8, 0)
+        )
         body.addView(memory, kit.lp(0, 12))
 
         body.addView(kit.sectionLabel("Support"))
@@ -153,7 +177,9 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
         kit.enable(fixGapsBtn, !running && ready && gaps > 0L)
         kit.enable(verifyBtn, !running && ready)
         kit.enable(lastVerifyBtn, SimklAccounts.anyVerify())
-        kit.enable(unmatchedBtn, SimklAccounts.unmatchedTitlesTotal() > 0L)
+        kit.enable(ratingsBtn, !running && ready)
+        kit.enable(watchlistBtn, !running && ready)
+        kit.enable(unmatchedBtn, SimklAccounts.unmatchedTitlesTotal() > 0L || TitleRules.matchList().isNotEmpty() || TitleRules.ignoredList().isNotEmpty())
         kit.enable(retryBtn, !running && SimklAccounts.unmatchedPlaysTotal() > 0L)
         kit.enable(recheckBtn, !running)
         kit.enable(resetBtn, !running)

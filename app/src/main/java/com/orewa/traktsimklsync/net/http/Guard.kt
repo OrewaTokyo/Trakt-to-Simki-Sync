@@ -20,10 +20,10 @@ import java.util.concurrent.atomic.AtomicInteger
 object Guard {
     val traktReads = AtomicInteger(0)
 
-    /** Extra Trakt reads used only by the anime backup (plain GETs of your own lists). */
+    /** Extra Trakt reads used only by the anime backup, the ratings / watchlist sync and the dashboard numbers (plain GETs of your own lists). */
     private val TRAKT_BACKUP_READS = setOf(
         "/users/me/ratings", "/users/me/watchlist", "/users/me/collection/movies",
-        "/users/me/collection/shows", "/users/me/favorites", "/users/me/lists"
+        "/users/me/collection/shows", "/users/me/favorites", "/users/me/lists", "/users/me/stats"
     )
     private val TRAKT_LIST_ITEMS = Regex("^/users/me/lists/[0-9]+/items\$")
 

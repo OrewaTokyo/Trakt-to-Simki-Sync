@@ -42,10 +42,17 @@ interface Actions {
     /** Makes the anime backup zip from AniList, MyAnimeList and Trakt data (after a confirmation). */
     fun onCloudBackup()
 
+    /** Sends Trakt ratings ("ratings") or the watchlist ("watchlist") to every Simkl account (after a confirmation). */
+    fun onSyncLibrary(kind: String)
+
     /** Opens Android's Save dialog for the last anime backup zip (Google Drive is one of the places to pick). */
     fun saveCloudBackup()
     fun pickBackup()
     fun pickRestore()
+
+    /** Saves / loads your options (not logins) as a small file, to move to a new phone. */
+    fun pickSettingsExport()
+    fun pickSettingsImport()
     fun pickDiag()
     fun shareDiagSummary()
 

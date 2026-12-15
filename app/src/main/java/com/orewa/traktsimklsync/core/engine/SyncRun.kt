@@ -19,6 +19,7 @@ import com.orewa.traktsimklsync.data.accounts.SimklAccount
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.IdSet
 import com.orewa.traktsimklsync.data.store.Store
+import com.orewa.traktsimklsync.data.store.TitleRules
 import com.orewa.traktsimklsync.net.auth.AccountCheck
 import com.orewa.traktsimklsync.net.http.Cancel
 import com.orewa.traktsimklsync.net.http.Guard
@@ -61,6 +62,12 @@ internal object SyncRun {
 
     /** Batches finished by all accounts together (accounts may be sent to at the same time). */
     private val progressCounter = AtomicInteger(0)
+
+    /** The plays without the titles you chose to ignore (Tools > Unmatched titles). */
+    private fun visible(list: List<Play>): List<Play> {
+        val ig = TitleRules.ignoredKeys()
+        return if (ig.isEmpty()) list else list.filter { !ig.contains(it.key) }
+    }
 
     private fun showProgress(v: Int) {
         val total = SyncEngine.progressTotal
@@ -122,6 +129,7 @@ internal object SyncRun {
         val synced: IdSet = acc.files.syncedSet()
         val unmatched: IdSet = acc.files.unmatchedSet()
         val titles = acc.files.loadUnmatchedTitles()
+        val keys = acc.files.loadUnmatchedKeys()
         val meta = acc.files.loadUnmatchedMeta()
         val overrides = acc.files.loadOverrides()
         val modes = acc.files.loadRetryModes()
@@ -329,18 +337,18 @@ internal object SyncRun {
             r.newest = newest
             if (isRepair) {
                 val keys = r.acc.files.loadGapKeys()
-                val sel = r.entries.filter { keys.contains(it.key) }.sortedBy { it.watchedAt }
+                val sel = visible(r.entries).filter { keys.contains(it.key) }.sortedBy { it.watchedAt }
                 r.picked = Picked(sel, emptyList(), 0)
                 alog(r, "Repair: re-sending ${keys.size} title(s) Verify found gaps in.")
             } else {
-                r.picked = pick(r.entries, r.synced, r.unmatched, r.meta, now, r.readFull)
+                r.picked = pick(visible(r.entries), r.synced, r.unmatched, r.meta, now, r.readFull)
                 if (!r.readFull && r.picked.fresh.isEmpty() && stamp.isNotEmpty() && stamp != r.savedStamp) {
                     Diag.mode = "fallback-full"
                     alog(r, "Trakt reports a change but no newer plays. Checking the full list once (back-dated plays)...")
                     val again = readFull()
                     r.entries = again.plays
                     r.skipped = again.skipped
-                    r.picked = pick(r.entries, r.synced, r.unmatched, r.meta, now, true)
+                    r.picked = pick(visible(r.entries), r.synced, r.unmatched, r.meta, now, true)
                     r.readFull = true
                 }
             }
@@ -533,6 +541,7 @@ internal object SyncRun {
         val synced = r.synced
         val unmatched = r.unmatched
         val titles = r.titles
+        val keys = r.keys
         val meta = r.meta
         val overrides = r.overrides
         val modes = r.modes
@@ -544,6 +553,7 @@ internal object SyncRun {
             files.commitSynced(synced)
             files.commitUnmatched(unmatched)
             files.saveUnmatchedTitles(titles)
+            files.saveUnmatchedKeys(keys)
             files.saveUnmatchedMeta(meta)
         }
 
@@ -555,6 +565,7 @@ internal object SyncRun {
             for (h in hist) if (!unmatched.contains(h)) newPlays++
             unmatched.addAll(hist)
             titles[label] = (titles[label] ?: 0) + newPlays
+            keys[key] = label
             r.runNames[label] = (r.runNames[label] ?: 0) + hist.size
             meta[key] = Cooldown.failed(now, meta[key])
             modes.remove(key)
@@ -572,8 +583,9 @@ internal object SyncRun {
             }
             if (badHist.isNotEmpty()) {
                 markUnmatched(key, label, badHist)
-            } else if (meta.remove(key) != null) {
-                titles.remove(label)
+            } else {
+                if (meta.remove(key) != null) titles.remove(label)
+                keys.remove(key)
             }
         }
 
@@ -583,6 +595,7 @@ internal object SyncRun {
             synced.addAll(hist)
             unmatched.removeAll(hist)
             if (meta.remove(key) != null || wasUnmatched) titles.remove(label)
+            keys.remove(key)
         }
 
         var start = 0
@@ -592,7 +605,7 @@ internal object SyncRun {
             val chunk = fresh.subList(start, minOf(start + CHUNK, fresh.size))
             start += CHUNK
             n++
-            val b = buildBatch(chunk, tvdb, overrides, modes)
+            val b = buildBatch(chunk, tvdb, overrides, modes, TitleRules.matchIds())
             if (dryRun) {
                 for ((key, c) in b.counts) {
                     val label = b.titles[key] ?: "Unknown title"

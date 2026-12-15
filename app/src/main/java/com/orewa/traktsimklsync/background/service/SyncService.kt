@@ -46,6 +46,7 @@ class SyncService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private var lastNotifyMs = 0L
     private var runMode = "sync"
+    private var runSource = "Manual"
     private var previewRun = false
 
     /** This service instance is running a job right now. */
@@ -114,12 +115,15 @@ class SyncService : Service() {
         SyncWidget.refreshAll(this)
         owning = true
         runMode = mode
+        runSource = source
         val started = if (mode == "repair") {
             SyncEngine.startRepair { r -> finish(r) }
         } else if (mode == "letterboxd") {
             SyncEngine.startLetterboxd { r -> finish(r) }
         } else if (mode == "cloudbackup") {
             SyncEngine.startCloudBackup { r -> finish(r) }
+        } else if (mode == "ratings" || mode == "watchlist") {
+            SyncEngine.startLibrary(mode) { r -> finish(r) }
         } else {
             SyncEngine.start(previewRun, source) { r -> finish(r) }
         }
@@ -164,12 +168,16 @@ class SyncService : Service() {
             } else if (runMode == "cloudbackup") {
                 okTitle = "Anime backup ready"
                 badTitle = "Anime backup did not finish"
+            } else if (runMode == "ratings" || runMode == "watchlist") {
+                okTitle = (if (runMode == "ratings") "Ratings" else "Watchlist") + " sent"
+                badTitle = (if (runMode == "ratings") "Ratings" else "Watchlist") + " did not finish"
             } else {
                 okTitle = "Sync finished"
                 badTitle = "Sync did not finish"
             }
+            val quiet = Store.autoQuietNoChange && runSource == "Auto-sync" && runMode == "sync" && r.ok && r.movies + r.episodes == 0
             if (r.ok) {
-                Notifier.result(this, okTitle, r.message)
+                if (!quiet) Notifier.result(this, okTitle, r.message)
             } else if (!r.stopped) {
                 Notifier.result(this, badTitle, r.message, problem = true)
             }

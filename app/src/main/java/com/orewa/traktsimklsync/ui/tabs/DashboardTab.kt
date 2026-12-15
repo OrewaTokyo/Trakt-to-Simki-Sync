@@ -19,6 +19,7 @@ import com.orewa.traktsimklsync.data.store.RunRecord
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.data.store.Usage
 import com.orewa.traktsimklsync.net.simkl.Simkl
+import com.orewa.traktsimklsync.net.trakt.Trakt
 import com.orewa.traktsimklsync.ui.Actions
 import com.orewa.traktsimklsync.ui.kit.BarChartView
 import com.orewa.traktsimklsync.ui.kit.Kind
@@ -48,6 +49,8 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
     private val chart: BarChartView
     private val chartTitle: TextView
     private val totalsBox: LinearLayout
+    private val statsCard: LinearLayout
+    private val statsBox: LinearLayout
     private val healthBox: LinearLayout
     private val historyBox: LinearLayout
     private val historyTitle: TextView
@@ -106,6 +109,17 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         today.addView(traktGroup)
         body.addView(today, kit.lp(0, 0))
 
+        // ---- your Trakt in numbers (one cheap read, refreshed on request) ----
+        statsCard = kit.card()
+        statsCard.addView(kit.text("YOUR TRAKT IN NUMBERS", 11f, pal.muted, true))
+        statsBox = kit.vertical()
+        statsCard.addView(statsBox)
+        statsCard.addView(
+            kit.btn("Refresh", Kind.TONAL) { refreshStats() },
+            kit.lp(10, 0)
+        )
+        body.addView(statsCard, kit.lp(12, 0))
+
         // ---- chart ----
         chartTitle = kit.sectionLabel("")
         body.addView(chartTitle)
@@ -146,6 +160,74 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
     private fun tint(bar: ProgressBar, color: Int) {
         bar.progressTintList = ColorStateList.valueOf(color)
         bar.progressBackgroundTintList = ColorStateList.valueOf(kit.pal.panel2)
+    }
+
+    private fun refreshStats() {
+        if (!Store.traktConnected) {
+            kit.toast("Connect Trakt first.")
+            return
+        }
+        kit.toast("Reading your Trakt numbers...")
+        Thread {
+            val j = try {
+                Trakt.stats()
+            } catch (e: Exception) {
+                null
+            }
+            if (j != null) {
+                Store.traktStats = j.toString()
+                Store.traktStatsAt = nowSec()
+            }
+            statsBox.post {
+                if (j == null) kit.toast("Trakt did not answer. Try again in a minute.")
+                render(true)
+            }
+        }.start()
+    }
+
+    private fun fmt(n: Long): String = java.text.NumberFormat.getIntegerInstance().format(n)
+
+    /** The numbers card: hours watched, movies, shows, episodes, ratings. Only on the "All" view. */
+    private fun renderStats() {
+        statsBox.removeAllViews()
+        val text = Store.traktStats
+        val j = try {
+            if (text.isEmpty()) null else org.json.JSONObject(text)
+        } catch (e: Exception) {
+            null
+        }
+        if (j == null) {
+            statsBox.addView(kit.text("Tap Refresh to load your Trakt totals (one read).", 13f, kit.pal.muted, false), kit.lp(6, 0))
+            return
+        }
+        val movies = j.optJSONObject("movies")
+        val shows = j.optJSONObject("shows")
+        val episodes = j.optJSONObject("episodes")
+        val minutes = (movies?.optLong("minutes", 0L) ?: 0L) + (episodes?.optLong("minutes", 0L) ?: 0L)
+        val ratings = j.optJSONObject("ratings")?.optLong("total", 0L) ?: 0L
+        statsBox.addView(
+            tileRow(
+                tile(fmt(minutes / 60L), "Hours watched"),
+                tile(fmt(movies?.optLong("watched", 0L) ?: 0L), "Movies"),
+                tile(fmt(shows?.optLong("watched", 0L) ?: 0L), "Shows")
+            ),
+            kit.lp(8, 0)
+        )
+        statsBox.addView(
+            tileRow(
+                tile(fmt(episodes?.optLong("watched", 0L) ?: 0L), "Episodes"),
+                tile(fmt(minutes / 1440L), "Days of viewing"),
+                tile(fmt(ratings), "Ratings")
+            ),
+            kit.lp(8, 0)
+        )
+        val at = Store.traktStatsAt
+        if (at > 0L) {
+            statsBox.addView(
+                kit.text("Updated " + SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(at * 1000L)) + ".", 11f, kit.pal.muted, false),
+                kit.lp(6, 0)
+            )
+        }
     }
 
     private fun tile(value: String, label: String): LinearLayout {
@@ -192,6 +274,8 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         val todayUse = snap[snap.size - 1]
         simklLabel.text = if (acc != null) "SIMKL REQUESTS  \u00B7  " + acc.label.uppercase() else "SIMKL REQUESTS"
         traktGroup.visibility = if (acc != null) View.GONE else View.VISIBLE
+        statsCard.visibility = if (acc != null) View.GONE else View.VISIBLE
+        if (acc == null) renderStats()
         legendTrakt.visibility = if (acc != null) View.GONE else View.VISIBLE
 
         // ---- API usage today ----
@@ -407,6 +491,8 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         "preview" -> "Preview"
         "letterboxd" -> "Letterboxd file"
         "cloudbackup" -> "Anime backup"
+        "ratings" -> "Ratings sync"
+        "watchlist" -> "Watchlist sync"
         else -> if (r.source == "Auto-sync") "Auto-sync" else "Sync"
     }
 
@@ -414,7 +500,7 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         if (!r.ok && r.stopped) return "Stopped"
         if (!r.ok) return "Failed"
         return when (r.kind) {
-            "verify", "preview", "letterboxd", "cloudbackup" -> r.message
+            "verify", "preview", "letterboxd", "cloudbackup", "ratings", "watchlist" -> r.message
             else -> if (r.movies + r.episodes == 0) "Nothing new" else "+" + r.movies + " movies, +" + r.episodes + " eps"
         }
     }

@@ -55,12 +55,25 @@ fun idsJson(ids: Map<String, String>): JSONObject {
     return o
 }
 
+/** The ids of an item: the Simkl id picked by hand, or the ids Trakt gave. */
+private fun idsOrManual(key: String, ids: Map<String, String>, manual: Map<String, Int>): JSONObject {
+    val id = manual[key]
+    if (id != null) {
+        val o = JSONObject()
+        o.put("simkl", id)
+        return o
+    }
+    return idsJson(ids)
+}
+
 fun buildBatch(
     plays: List<Play>,
     tvdbAnime: Boolean,
     overrides: Set<String> = emptySet(),
     /** item key -> retry form that worked before: the item is sent that way from the start. */
-    modes: Map<String, String> = emptyMap()
+    modes: Map<String, String> = emptyMap(),
+    /** item key -> Simkl id picked by hand: the item is sent with that id only. */
+    manual: Map<String, Int> = emptyMap()
 ): Batch {
     val movies = LinkedHashMap<String, MovieRec>()
     val shows = LinkedHashMap<String, ShowRec>()
@@ -129,7 +142,7 @@ fun buildBatch(
     for ((key, r) in movies) {
         val p = r.play
         val o = JSONObject()
-        o.put("ids", idsJson(p.ids))
+        o.put("ids", idsOrManual(key, p.ids, manual))
         o.put("watched_at", r.watchedAt)
         if (p.title != null) o.put("title", p.title)
         if (p.year > 0) o.put("year", p.year)
@@ -182,7 +195,7 @@ fun buildBatch(
         }
         val p = r.first
         val o = JSONObject()
-        o.put("ids", idsJson(p.ids))
+        o.put("ids", idsOrManual(key, p.ids, manual))
         o.put("seasons", seasonArr)
         if (p.title != null) o.put("title", p.title)
         if (p.year > 0) o.put("year", p.year)
