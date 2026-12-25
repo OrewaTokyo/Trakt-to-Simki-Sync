@@ -124,6 +124,7 @@ internal object SyncRun {
         var readFull = false
         var picked = Picked(emptyList(), emptyList(), 0)
         var newest = ""
+        var planned = 0
 
         // this account's sync memory (loaded when its plays are picked)
         val synced: IdSet = acc.files.syncedSet()
@@ -263,6 +264,7 @@ internal object SyncRun {
                 val t = nowStamp()
                 for (r in runs) {
                     r.acc.lastSync = t
+                    r.acc.lastMessage = "Nothing new on Trakt since the last sync."
                     r.acc.lastMovies = 0L
                     r.acc.lastEpisodes = 0L
                 }
@@ -284,6 +286,7 @@ internal object SyncRun {
                 results.add(AccountResult(r.acc.label, true, "Nothing new on Trakt since the last sync.", nothingNew = true, id = r.acc.id))
                 if (!dryRun) {
                     r.acc.lastSync = nowStamp()
+                    r.acc.lastMessage = "Nothing new on Trakt since the last sync."
                     r.acc.lastMovies = 0L
                     r.acc.lastEpisodes = 0L
                 }
@@ -353,6 +356,7 @@ internal object SyncRun {
                 }
             }
             val fresh = r.picked.fresh
+            r.planned = fresh.size
             alog(
                 r,
                 "${fresh.size} to send." +
@@ -430,30 +434,33 @@ internal object SyncRun {
             val stopHit = AtomicBoolean(false)
             val gate = Semaphore(MAX_PARALLEL)
             val threads = ArrayList<Thread>()
-            for ((i, r) in active.withIndex()) {
-                val t = Thread({
-                    val me = Thread.currentThread()
-                    Cancel.addHelper(me)
-                    try {
-                        while (!gate.tryAcquire(200L, TimeUnit.MILLISECONDS)) SyncEngine.checkStop()
+            try {
+                for ((i, r) in active.withIndex()) {
+                    val t = Thread({
+                        val me = Thread.currentThread()
+                        Cancel.addHelper(me)
                         try {
-                            sendOne(r)
+                            while (!gate.tryAcquire(200L, TimeUnit.MILLISECONDS)) SyncEngine.checkStop()
+                            try {
+                                sendOne(r)
+                            } finally {
+                                gate.release()
+                            }
+                        } catch (e: StopRequested) {
+                            stopHit.set(true)
+                        } catch (e: Exception) {
+                            r.failure = e.toString()
                         } finally {
-                            gate.release()
+                            Cancel.removeHelper(me)
                         }
-                    } catch (e: StopRequested) {
-                        stopHit.set(true)
-                    } catch (e: Exception) {
-                        r.failure = e.toString()
-                    } finally {
-                        Cancel.removeHelper(me)
-                    }
-                }, "sync-" + r.acc.label)
-                threads.add(t)
-                t.start()
-                if (i < active.size - 1) Cancel.sleep(800L)
+                    }, "sync-" + r.acc.label)
+                    threads.add(t)
+                    t.start()
+                    if (i < active.size - 1) Cancel.sleep(800L)
+                }
+            } finally {
+                for (t in threads) t.join()
             }
-            for (t in threads) t.join()
             if (stopHit.get()) throw StopRequested()
         } else {
             for (r in active) sendOne(r)
@@ -473,7 +480,6 @@ internal object SyncRun {
         var allFreshEmpty = true
         var minLeft: Int? = null
         for (r in active) {
-            val fresh = r.picked.fresh
             if (r.failure != null) {
                 // Whatever was sent before the failure is saved and still counted.
                 movies += r.movies
@@ -486,8 +492,8 @@ internal object SyncRun {
             anyOk = true
             movies += r.movies
             episodes += r.episodes
-            toSend += fresh.size
-            if (fresh.isNotEmpty()) allFreshEmpty = false
+            toSend += r.planned
+            if (r.planned > 0) allFreshEmpty = false
             if (r.stoppedEarly) anyStopped = true
             mergeCounts(allNames, r.runNames)
             mergeCounts(allSent, r.sent)
@@ -498,7 +504,7 @@ internal object SyncRun {
             results.add(
                 AccountResult(
                     r.acc.label, true, r.message, r.movies, r.episodes, simklLeft = left,
-                    nothingNew = fresh.isEmpty(), id = r.acc.id, simkl = Simkl.postsFor(r.acc.id)
+                    nothingNew = r.planned == 0, id = r.acc.id, simkl = Simkl.postsFor(r.acc.id)
                 )
             )
         }
@@ -625,7 +631,10 @@ internal object SyncRun {
             Diag.sendMs = Diag.sendMs + (System.currentTimeMillis() - sendStart)
             val o = resp.obj()
             if ((resp.status != 200 && resp.status != 201) || o == null) {
-                throw SyncError("Simkl returned ${resp.status}: ${resp.body.take(200)}")
+                throw SyncError(
+                    "Simkl returned ${resp.status}: ${resp.body.take(200)}",
+                    transient = resp.status >= 500 || resp.status == 429
+                )
             }
             val added = o.optJSONObject("added")
                 ?: throw SyncError(

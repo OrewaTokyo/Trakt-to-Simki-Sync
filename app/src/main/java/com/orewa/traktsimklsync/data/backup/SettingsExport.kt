@@ -84,7 +84,8 @@ object SettingsExport {
         str("malUser") { Store.malUser = it }
         str("malClientId") { Store.malClientId = it }
         if (v.has("deepCheckDays")) {
-            Store.deepCheckDays = v.optInt("deepCheckDays", Store.deepCheckDays)
+            val d = v.optInt("deepCheckDays", 7)
+            Store.deepCheckDays = if (d == 0 || d == 30) d else 7
             n++
         }
         if (v.has("autoIntervalHours")) {

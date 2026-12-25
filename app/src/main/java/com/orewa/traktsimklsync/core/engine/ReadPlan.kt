@@ -25,18 +25,22 @@ class ReadPlan(val nothingNew: List<Boolean>, val needFull: Boolean, val since: 
 }
 
 object ReadPlanner {
+    private fun deepDue(m: AccountMarks, now: Long, days: Int): Boolean =
+        days > 0 && now - m.lastFullRead > days * 86400L
+
     fun plan(marks: List<AccountMarks>, stamp: String, now: Long, deepCheckDays: Int, isRepair: Boolean): ReadPlan {
         val nothing = ArrayList<Boolean>()
         for (m in marks) {
-            nothing.add(!isRepair && m.cursor.isNotEmpty() && stamp.isNotEmpty() && stamp == m.savedStamp)
+            val unchanged = m.cursor.isNotEmpty() && stamp.isNotEmpty() && stamp == m.savedStamp
+            // A due deep check must still run when nothing new was watched (back-dated plays, waiting retries).
+            nothing.add(!isRepair && unchanged && !deepDue(m, now, deepCheckDays))
         }
         var needFull = isRepair
         var oldest: String? = null
         for (i in marks.indices) {
             if (nothing[i]) continue
             val m = marks[i]
-            val deepDue = deepCheckDays > 0 && now - m.lastFullRead > deepCheckDays * 86400L
-            if (m.cursor.isEmpty() || deepDue) needFull = true
+            if (m.cursor.isEmpty() || deepDue(m, now, deepCheckDays)) needFull = true
             val o = oldest
             if (m.cursor.isNotEmpty() && (o == null || m.cursor < o)) oldest = m.cursor
         }

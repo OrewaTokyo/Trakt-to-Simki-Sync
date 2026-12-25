@@ -90,6 +90,9 @@ object Simkl {
                 )
             )
         }
+        if (r.status >= 500 || r.status == 429) {
+            throw SyncError("Simkl could not renew the login of '$name' right now (${r.status}). It will work again later.", transient = true)
+        }
         val o = r.obj()
         if (r.status != 200 || o == null || !o.has("access_token")) {
             throw SyncError("The Simkl login of '$name' could not be renewed (${r.status}). Open Settings and tap Reconnect on it.")

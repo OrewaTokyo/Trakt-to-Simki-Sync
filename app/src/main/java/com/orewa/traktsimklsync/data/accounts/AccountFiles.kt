@@ -184,11 +184,13 @@ class AccountFiles(private val acc: SimklAccount, val dir: File) {
     fun forgetAll() {
         for (n in listOf(
             "synced_ids.txt", "unmatched_ids.txt", "unmatched_titles.txt", "unmatched_meta.txt",
-            "numbering_overrides.txt", "retry_modes.txt", "verify_gaps.txt", "gap_tried.txt"
+            "numbering_overrides.txt", "retry_modes.txt", "verify_gaps.txt", "gap_tried.txt",
+            "unmatched_keys.txt", "last_verify.txt", "ratings_sent.txt", "watchlist_sent.txt"
         )) {
             f(n).delete()
         }
         acc.gapCount = 0L
+        acc.hasVerify = false
         acc.syncedCount = 0L
         acc.unmatchedCount = 0L
         acc.unmatchedTitleCount = 0L

@@ -1,5 +1,6 @@
 package com.orewa.traktsimklsync.core.engine
 
+import com.orewa.traktsimklsync.data.store.TitleRules
 import com.orewa.traktsimklsync.core.model.AccountResult
 import com.orewa.traktsimklsync.core.model.SyncResult
 import com.orewa.traktsimklsync.core.model.WatchedTitle
@@ -44,8 +45,15 @@ internal object VerifyRun {
         return out
     }
 
-    private fun toItem(w: WatchedTitle): VerifyItem =
-        VerifyItem(w.label, w.isMovie, w.episodes, verifyItem(w.ids, w.title, w.year, w.isMovie), w.key)
+    private fun toItem(w: WatchedTitle): VerifyItem {
+        val manual = TitleRules.matchIds()[w.key]
+        val json = if (manual != null) {
+            JSONObject().put("ids", JSONObject().put("simkl", manual)).put("type", if (w.isMovie) "movie" else "show")
+        } else {
+            verifyItem(w.ids, w.title, w.year, w.isMovie)
+        }
+        return VerifyItem(w.label, w.isMovie, w.episodes, json, w.key)
+    }
 
     /** What checking one account found. */
     private class AccVerify(
@@ -98,13 +106,15 @@ internal object VerifyRun {
 
         val all = ArrayList<VerifyItem>()
         var movieCount = 0
+        val ignored = TitleRules.ignoredKeys()
         for (m in tMovies) {
+            if (m.key in ignored) continue
             all.add(toItem(m))
             movieCount++
         }
         var showCount = 0
         for (s in tShows) {
-            if (s.episodes == 0) continue // only specials watched: nothing to compare
+            if (s.episodes == 0 || s.key in ignored) continue // only specials watched: nothing to compare
             all.add(toItem(s))
             showCount++
         }

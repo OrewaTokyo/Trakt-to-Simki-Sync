@@ -249,6 +249,12 @@ class MainActivity : Activity(), Actions {
 
     private fun toast(msg: String) = kit.toast(msg)
 
+    /** True (with a message) while a job runs: changing accounts or sync memory then would corrupt it. */
+    private fun busy(): Boolean {
+        if (SyncEngine.running) toast("Wait for the running job to finish first.")
+        return SyncEngine.running
+    }
+
     private fun confirm(message: String, yes: String, action: () -> Unit) {
         AlertDialog.Builder(this)
             .setMessage(message)
@@ -327,6 +333,7 @@ class MainActivity : Activity(), Actions {
     // -------------------------------------------------------------- accounts
 
     override fun onConnect(svc: String) {
+        if (busy()) return
         saveKeysFromForm()
         val err = Auth.start(svc)
         if (err != null) toast(err)
@@ -341,7 +348,7 @@ class MainActivity : Activity(), Actions {
         }
 
     override fun onDisconnect(svc: String) {
-        confirm("Disconnect " + nameOf(svc) + "?", "Disconnect") { Auth.disconnect(svc) }
+        confirm("Disconnect " + nameOf(svc) + "?", "Disconnect") { if (!busy()) Auth.disconnect(svc) }
     }
 
     override fun onAddSimklAccount() {
@@ -664,6 +671,7 @@ class MainActivity : Activity(), Actions {
     }
 
     private fun ignoreTitle(row: UnmatchedRow) {
+        if (busy()) return
         TitleRules.ignore(row.key, row.label)
         for (a in SimklAccounts.all()) {
             val titles = a.files.loadUnmatchedTitles()
@@ -718,6 +726,7 @@ class MainActivity : Activity(), Actions {
     }
 
     private fun applyMatch(row: UnmatchedRow, hit: Simkl.SearchHit) {
+        if (busy()) return
         TitleRules.setMatch(row.key, hit.simkl, row.label)
         // Make the title due for a retry at the next sync, which re-reads the full Trakt history once.
         for (a in SimklAccounts.all()) {
@@ -752,9 +761,17 @@ class MainActivity : Activity(), Actions {
         for ((k, l) in ignored) {
             labels.add("Ignored: " + l + "   (tap to send it again)")
             actions.add {
-                TitleRules.unignore(k)
-                SimklAccounts.resetAllCursors()
-                toast("It will be sent again at the next sync.")
+                if (!busy()) {
+                    TitleRules.unignore(k)
+                    // Without a retry record its old plays would stay held back for ever.
+                    for (a in SimklAccounts.all()) {
+                        val meta = a.files.loadUnmatchedMeta()
+                        meta[k] = UnmatchedMeta(0L, 1)
+                        a.files.saveUnmatchedMeta(meta)
+                    }
+                    SimklAccounts.resetAllCursors()
+                    toast("It will be sent again at the next sync.")
+                }
             }
         }
         AlertDialog.Builder(this)
@@ -790,14 +807,14 @@ class MainActivity : Activity(), Actions {
 
     override fun onRecheck() {
         confirm("Next sync will read your full Trakt history again (plays already sent are skipped). This applies to every Simkl account.", "OK") {
-            SimklAccounts.resetAllCursors()
+            if (!busy()) SimklAccounts.resetAllCursors()
             render()
         }
     }
 
     override fun onRetryUnmatched() {
         confirm("Try the plays Simkl could not match again on the next sync? This re-reads your full Trakt history, for every Simkl account.", "Retry") {
-            SimklAccounts.clearAllUnmatched()
+            if (!busy()) SimklAccounts.clearAllUnmatched()
             render()
         }
     }
@@ -807,7 +824,7 @@ class MainActivity : Activity(), Actions {
             "Forget which plays were already synced, for every Simkl account? The next sync sends everything again; Simkl skips plays it already has.",
             "Forget"
         ) {
-            SimklAccounts.forgetAll()
+            if (!busy()) SimklAccounts.forgetAll()
             render()
         }
     }
@@ -1073,10 +1090,13 @@ class MainActivity : Activity(), Actions {
                 "an account that is not on this phone yet is added and needs to be connected)." + warn,
             "Restore"
         ) {
-            Backup.apply(s)
-            settingsTab.reloadKeys()
-            toast("Backup restored.")
-            render()
+            if (!busy()) {
+                Backup.apply(s)
+                AutoSync.apply(this, true)
+                settingsTab.reloadKeys()
+                toast("Backup restored.")
+                render()
+            }
         }
     }
 

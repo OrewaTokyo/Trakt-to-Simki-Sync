@@ -22,6 +22,7 @@ import java.util.TimeZone
 object Backup {
     const val FORMAT = "trakt-simkl-sync-backup"
     private const val VERSION = 2
+    private val LIBRARY_FILES = listOf("ratingsSent" to "ratings_sent.txt", "watchlistSent" to "watchlist_sent.txt")
 
     class Summary(
         val json: JSONObject,
@@ -76,6 +77,10 @@ object Backup {
             metaObj.put(k, JSONArray().put(v.retryAfter).put(v.tries))
         }
         o.put("unmatchedMeta", metaObj)
+        val keyObj = JSONObject()
+        for ((k, v) in files.loadUnmatchedKeys()) keyObj.put(k, v)
+        o.put("unmatchedKeys", keyObj)
+        for ((field, name) in LIBRARY_FILES) o.put(field, JSONArray(files.loadLibrarySet(name).toList()))
         return o
     }
 
@@ -243,6 +248,23 @@ object Backup {
             }
         }
         files.saveUnmatchedMeta(meta)
+
+        val keyObj = o.optJSONObject("unmatchedKeys")
+        if (keyObj != null) {
+            val names = LinkedHashMap<String, String>()
+            val ks3 = keyObj.keys()
+            while (ks3.hasNext()) {
+                val k = ks3.next()
+                names[k] = keyObj.optString(k)
+            }
+            files.saveUnmatchedKeys(names)
+        }
+        for ((field, name) in LIBRARY_FILES) {
+            val arr = o.optJSONArray(field) ?: continue
+            val set = HashSet<String>()
+            for (i in 0 until arr.length()) set.add(arr.optString(i))
+            files.saveLibrarySet(name, set)
+        }
 
         acc.traktCursor = o.optString("cursor")
         acc.traktHistoryStamp = o.optString("stamp")

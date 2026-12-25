@@ -104,7 +104,7 @@ class SyncService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val w = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "traktsimkl:sync")
         w.setReferenceCounted(false)
-        w.acquire(30L * 60L * 1000L)
+        w.acquire(2L * 60L * 60L * 1000L)
         releaseWake()
         wake = w
 

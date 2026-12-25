@@ -177,7 +177,7 @@ object Doctor {
                 out.add(Check("Auto-sync", Check.WARN, "Scheduled, but it only starts after your first full sync."))
             } else {
                 val net2 = if (Store.autoWifiOnly) "on Wi-Fi only" else "on any network"
-                out.add(Check("Auto-sync", Check.OK, "Scheduled about daily, $net2."))
+                out.add(Check("Auto-sync", Check.OK, "Scheduled every ${Store.autoIntervalHours} hours, $net2."))
             }
         } else {
             out.add(Check("Auto-sync", Check.INFO, "Off. Turn it on in Settings if you want daily syncs."))

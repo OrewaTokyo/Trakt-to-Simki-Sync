@@ -69,6 +69,9 @@ object Trakt {
             body.put("redirect_uri", Store.traktRedirect)
         }
         val r = Net.call("POST", "$AUTH/oauth/token", headers(), json = withOptionalSecret(body))
+        if (r.status >= 500 || r.status == 429) {
+            throw SyncError("Trakt could not renew the login right now (${r.status}). It will work again later.", transient = true)
+        }
         val o = r.obj()
         if (r.status != 200 || o == null || !o.has("access_token")) {
             throw SyncError(
@@ -119,9 +122,9 @@ object Trakt {
             if (r.status == 401 && attempt == 0) continue
             if (r.status == 429) {
                 val wait = r.header("retry-after") ?: "a few"
-                throw SyncError("Trakt is rate limiting this app (Trakt allows about 500 reads per 5 minutes). Try again in $wait seconds.")
+                throw SyncError("Trakt is rate limiting this app (Trakt allows about 500 reads per 5 minutes). Try again in $wait seconds.", transient = true)
             }
-            if (r.status != 200) throw SyncError("Trakt $path returned ${r.status}: ${r.body.take(200)}")
+            if (r.status != 200) throw SyncError("Trakt $path returned ${r.status}: ${r.body.take(200)}", transient = r.status >= 500)
             return r
         }
         throw SyncError("Trakt rejected the login. Tap 'Connect Trakt' again.")
@@ -145,7 +148,7 @@ object Trakt {
             if (r.status == 401 && attempt == 0) continue
             if (r.status == 429) {
                 val wait = r.header("retry-after") ?: "a few"
-                throw SyncError("Trakt is rate limiting this app (Trakt allows about 500 reads per 5 minutes). Try again in $wait seconds.")
+                throw SyncError("Trakt is rate limiting this app (Trakt allows about 500 reads per 5 minutes). Try again in $wait seconds.", transient = true)
             }
             return r
         }
@@ -161,9 +164,9 @@ object Trakt {
             if (r.status == 401 && attempt == 0) continue
             if (r.status == 429) {
                 val wait = r.retryAfter ?: "a few"
-                throw SyncError("Trakt is rate limiting this app (Trakt allows about 500 reads per 5 minutes). Try again in $wait seconds.")
+                throw SyncError("Trakt is rate limiting this app (Trakt allows about 500 reads per 5 minutes). Try again in $wait seconds.", transient = true)
             }
-            if (r.status != 200 || r.value == null) throw SyncError("Trakt $path returned ${r.status}")
+            if (r.status != 200 || r.value == null) throw SyncError("Trakt $path returned ${r.status}", transient = r.status >= 500)
             return r
         }
         throw SyncError("Trakt rejected the login. Tap 'Connect Trakt' again.")

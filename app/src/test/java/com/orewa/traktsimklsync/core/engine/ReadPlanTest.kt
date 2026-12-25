@@ -66,6 +66,13 @@ class ReadPlanTest {
     }
 
     @Test
+    fun aDueDeepCheckRunsEvenWhenNothingNewWasWatched() {
+        val p = ReadPlanner.plan(listOf(marks("2025-03-05T00:00:00Z", "S", fullAgeDays = 9)), "S", now, 7, false)
+        assertEquals(listOf(false), p.nothingNew)
+        assertTrue(p.needFull)
+    }
+
+    @Test
     fun deepCheckOffMeansOnlyOnRequest() {
         val p = ReadPlanner.plan(listOf(marks("2025-03-05T00:00:00Z", "A", fullAgeDays = 400)), "NEW", now, 0, false)
         assertFalse(p.needFull)

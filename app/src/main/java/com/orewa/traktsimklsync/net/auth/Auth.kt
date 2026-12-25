@@ -4,6 +4,7 @@ import com.orewa.traktsimklsync.data.accounts.SimklAccount
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
 import com.orewa.traktsimklsync.data.store.Store
 import com.orewa.traktsimklsync.net.http.Net
+import com.orewa.traktsimklsync.net.http.SyncError
 import com.orewa.traktsimklsync.net.simkl.Simkl
 import com.orewa.traktsimklsync.net.trakt.Trakt
 
@@ -122,7 +123,11 @@ object Auth {
             val body = JSONObject()
             body.put("code", deviceCode)
             body.put("client_id", cid)
-            val p = Net.call("POST", Trakt.AUTH + "/oauth/device/token", Trakt.headers(), json = Trakt.withOptionalSecret(body))
+            val p = try {
+                Net.call("POST", Trakt.AUTH + "/oauth/device/token", Trakt.headers(), json = Trakt.withOptionalSecret(body))
+            } catch (e: SyncError) {
+                if (e.transient) continue else throw e
+            }
             val o = p.obj()
             if (p.status == 200 && o != null && o.has("access_token")) {
                 Trakt.saveTokens(o)
@@ -184,14 +189,18 @@ object Auth {
         while (System.currentTimeMillis() < deadline) {
             Thread.sleep(interval * 1000L)
             if (counter(svc).get() != gen) return
-            val p = Net.call(
-                "POST", Simkl.BASE + "/oauth2/token",
-                formBody = Net.form(
-                    "grant_type" to "urn:ietf:params:oauth:grant-type:device_code",
-                    "client_id" to cid,
-                    "device_code" to deviceCode
+            val p = try {
+                Net.call(
+                    "POST", Simkl.BASE + "/oauth2/token",
+                    formBody = Net.form(
+                        "grant_type" to "urn:ietf:params:oauth:grant-type:device_code",
+                        "client_id" to cid,
+                        "device_code" to deviceCode
+                    )
                 )
-            )
+            } catch (e: SyncError) {
+                if (e.transient) continue else throw e
+            }
             val o = p.obj()
             if (p.status == 200 && o != null && o.has("access_token")) {
                 Simkl.saveTokens(acc, o)
