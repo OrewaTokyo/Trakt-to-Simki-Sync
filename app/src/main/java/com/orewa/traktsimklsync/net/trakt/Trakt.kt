@@ -14,7 +14,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** What a history read returned: the usable plays, how many entries Trakt sent, and how many were unusable. */
-class HistoryRead(val plays: List<Play>, val raw: Int, val skipped: Int)
+class HistoryRead(val plays: List<Play>, val raw: Int, val skipped: Int, val expected: Int? = null)
 
 /** Read-only Trakt access. See Guard: only a few GET reads are allowed on the data API. */
 object Trakt {
@@ -217,6 +217,9 @@ object Trakt {
     }
 
     /** Everything you have watched, one entry per movie (Verify). Read-only, streamed. */
+    /** Episodes of your shows airing from [date] (yyyy-MM-dd) for [days] days. */
+    fun calendar(date: String, days: Int): JSONArray = get("/calendars/my/shows/$date/$days").arr() ?: JSONArray()
+
     fun watchedMovies(): List<WatchedTitle> = pagedWatched("/users/me/watched/movies", 250, "", true)
 
     /** Everything you have watched, one entry per show with its episode count (Verify). Read-only, streamed. */
@@ -226,16 +229,20 @@ object Trakt {
      * Every play in the account (or since [startAt]), all pages. Each page is reduced to lean [Play] objects
      * right away. Duplicates (a play can shift between pages if the history changes mid-read) are dropped.
      */
-    fun history(startAt: String?, log: (String) -> Unit): HistoryRead {
+    /** [full] adds genres and runtimes. [endAt] limits the read to plays before it. */
+    fun history(startAt: String?, log: (String) -> Unit, full: Boolean = false, endAt: String? = null): HistoryRead {
         val out = ArrayList<Play>()
         val seen = HashSet<Long>()
         var raw = 0
         var skipped = 0
         var page = 1
+        var expected: Int? = null
+        val extra = (if (endAt != null) "&end_at=" + Net.enc(endAt) else "") + (if (full) "&extended=full" else "")
         while (true) {
             Cancel.check()
             val since = if (startAt != null) "&start_at=" + Net.enc(startAt) else ""
-            val r = get("/sync/history?page=$page&limit=1000$since")
+            val r = get("/sync/history?page=$page&limit=1000$since$extra")
+            if (page == 1) expected = r.header("x-pagination-item-count")?.toIntOrNull()
             val arr = r.arr() ?: JSONArray()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
@@ -253,6 +260,6 @@ object Trakt {
             page++
             Cancel.sleep(250L)
         }
-        return HistoryRead(out, raw, skipped)
+        return HistoryRead(out, raw, skipped, expected)
     }
 }

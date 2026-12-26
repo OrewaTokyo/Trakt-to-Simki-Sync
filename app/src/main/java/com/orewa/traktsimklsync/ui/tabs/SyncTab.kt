@@ -160,6 +160,10 @@ class SyncTab(private val kit: UiKit, private val act: Actions) {
             "Making Letterboxd file..."
         } else if (s.running && s.kind == "preview") {
             "Previewing..."
+        } else if (s.running && s.kind == "scan") {
+            "Comparing histories..."
+        } else if (s.running && s.kind == "remove") {
+            "Removing from Simkl..."
         } else if (s.running) {
             "Syncing..."
         } else if (s.starting) {

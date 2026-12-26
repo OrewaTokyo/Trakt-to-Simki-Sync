@@ -189,6 +189,8 @@ object Simkl {
 
     fun postHistory(acc: SimklAccount, body: JSONObject): Resp = postApi(acc, "/sync/history", "", body)
 
+    fun postRemove(acc: SimklAccount, body: JSONObject): Resp = postApi(acc, "/sync/history/remove", "", body)
+
     /** Rates movies / shows (body: movies[], shows[] with rating 1-10, ids, rated_at). Re-rating overwrites. */
     fun postRatings(acc: SimklAccount, body: JSONObject): Resp = postApi(acc, "/sync/ratings", "", body)
 

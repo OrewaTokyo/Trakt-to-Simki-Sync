@@ -11,6 +11,9 @@ const val TAB_SETTINGS = 4
 interface Actions {
     fun selectTab(i: Int)
 
+    /** Opens one of the dialogs in [Features], or the backup folder picker. */
+    fun feature(id: String)
+
     // sync
     fun confirmSync()
     fun startPreview()

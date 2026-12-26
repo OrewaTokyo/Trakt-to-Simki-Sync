@@ -125,6 +125,9 @@ internal object SyncRun {
         var picked = Picked(emptyList(), emptyList(), 0)
         var newest = ""
         var planned = 0
+        var deferred = false
+        val filter = acc.filter
+        val ledger = acc.files.loadLedger()
 
         // this account's sync memory (loaded when its plays are picked)
         val synced: IdSet = acc.files.syncedSet()
@@ -236,6 +239,8 @@ internal object SyncRun {
         }
 
         val now = nowSec()
+        val skip = SyncEngine.takeSkip(dryRun || auto || isRepair)
+        SyncEngine.review = emptyList()
 
         // ---- Step 1: one small read that tells us whether anything changed since each account's last complete sync ----
         SyncEngine.checkStop()
@@ -295,11 +300,13 @@ internal object SyncRun {
 
         // ---- Step 2: read Trakt ONCE for all accounts. A first sync (or a due deep check) of any account reads everything;
         // otherwise only plays since the oldest marker are read. ----
+        val genres = active.any { it.filter.needsGenres }
+        fun wanted(r: AccRun, list: List<Play>) = visible(list).filter { r.filter.accepts(it) }
         var fullCache: HistoryRead? = null
         fun readFull(): HistoryRead {
             var c = fullCache
             if (c == null) {
-                c = Trakt.history(null) { m -> log(m) }
+                c = Trakt.history(null, { m -> log(m) }, genres)
                 fullCache = c
             }
             return c
@@ -326,7 +333,7 @@ internal object SyncRun {
             Diag.mode = "incremental"
             val since = plan.since
             log("Reading only plays since $since. Your full history is already remembered.")
-            read = Trakt.history(since) { m -> log(m) }
+            read = Trakt.history(since, { m -> log(m) }, genres)
         }
         var newest = ""
         for (p in read.plays) if (p.watchedAt > newest) newest = p.watchedAt
@@ -340,19 +347,39 @@ internal object SyncRun {
             r.newest = newest
             if (isRepair) {
                 val keys = r.acc.files.loadGapKeys()
-                val sel = visible(r.entries).filter { keys.contains(it.key) }.sortedBy { it.watchedAt }
+                val sel = wanted(r, r.entries).filter { keys.contains(it.key) }.sortedBy { it.watchedAt }
                 r.picked = Picked(sel, emptyList(), 0)
                 alog(r, "Repair: re-sending ${keys.size} title(s) Verify found gaps in.")
             } else {
-                r.picked = pick(visible(r.entries), r.synced, r.unmatched, r.meta, now, r.readFull)
-                if (!r.readFull && r.picked.fresh.isEmpty() && stamp.isNotEmpty() && stamp != r.savedStamp) {
+                r.picked = pick(wanted(r, r.entries), r.synced, r.unmatched, r.meta, now, r.readFull)
+                // "No newer plays" is judged before the filter: a filtered-out watch is not a back-dated one.
+                if (!r.readFull && r.picked.fresh.isEmpty() && stamp.isNotEmpty() && stamp != r.savedStamp &&
+                    pick(visible(r.entries), r.synced, r.unmatched, r.meta, now, false).fresh.isEmpty()
+                ) {
                     Diag.mode = "fallback-full"
                     alog(r, "Trakt reports a change but no newer plays. Checking the full list once (back-dated plays)...")
                     val again = readFull()
                     r.entries = again.plays
                     r.skipped = again.skipped
-                    r.picked = pick(visible(r.entries), r.synced, r.unmatched, r.meta, now, true)
+                    r.picked = pick(wanted(r, r.entries), r.synced, r.unmatched, r.meta, now, true)
                     r.readFull = true
+                }
+            }
+            if (!dryRun && r.readFull) {
+                var added = false
+                for (p in r.entries) {
+                    if (r.synced.contains(p.id) && !r.ledger.containsKey(p.id)) {
+                        r.ledger[p.id] = LedgerEntry(p, 0L)
+                        added = true
+                    }
+                }
+                if (added) r.acc.files.saveLedger(r.ledger)
+            }
+            if (skip.isNotEmpty()) {
+                val kept = r.picked.fresh.filter { it.key !in skip }
+                if (kept.size < r.picked.fresh.size) {
+                    r.deferred = true
+                    r.picked = Picked(kept, r.picked.newlyHeld, r.picked.held)
                 }
             }
             val fresh = r.picked.fresh
@@ -375,6 +402,11 @@ internal object SyncRun {
                 r.acc.files.saveUnmatchedMeta(r.meta)
             }
             if (fresh.isEmpty()) alog(r, "Nothing to send - this Simkl account is already up to date.")
+        }
+        if (dryRun) {
+            SyncEngine.review = active.flatMap { it.picked.fresh }.distinctBy { it.id }.groupBy { it.key }.map { (key, l) ->
+                ReviewRow(key, l[0].label, l[0].isMovie, l.size)
+            }.sortedBy { it.label.lowercase() }
         }
         Diag.readMs = System.currentTimeMillis() - t0
         Diag.playsRead = read.plays.size
@@ -561,6 +593,14 @@ internal object SyncRun {
             files.saveUnmatchedTitles(titles)
             files.saveUnmatchedKeys(keys)
             files.saveUnmatchedMeta(meta)
+            var added = false
+            for (p in fresh) {
+                if (synced.contains(p.id) && !r.ledger.containsKey(p.id)) {
+                    r.ledger[p.id] = LedgerEntry(p, now)
+                    added = true
+                }
+            }
+            if (added) files.saveLedger(r.ledger)
         }
 
         val retryItems = ArrayList<RetryItem>()
@@ -804,7 +844,7 @@ internal object SyncRun {
             }
             r.message = "Preview: ${r.movies} movies, ${r.episodes} episodes"
         } else {
-            if (!r.stoppedEarly && !isRepair) {
+            if (!r.stoppedEarly && !isRepair && !r.deferred) {
                 // Sync cache: remember how far we have read so the next sync only asks for newer plays.
                 if (r.readFull) acc.lastFullRead = nowSec()
                 if (stamp.isNotEmpty()) acc.traktHistoryStamp = stamp

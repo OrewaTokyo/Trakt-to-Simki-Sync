@@ -34,12 +34,19 @@ class Play(
     val season: Int,
     val number: Int,
     /** Trakt's TVDB id for this episode, if any. */
-    val epTvdb: String?
+    val epTvdb: String?,
+    val anime: Boolean = false,
+    val runtime: Int = 0
 ) {
     val label: String get() = labelOf(title, year)
 
     companion object {
         /** Null when the play has no usable date, id or type (such plays are skipped and counted). */
+        private fun isAnime(o: JSONObject): Boolean {
+            val g = o.optJSONArray("genres") ?: return false
+            return (0 until g.length()).any { g.optString(it) == "anime" }
+        }
+
         fun fromJson(e: JSONObject): Play? {
             val ts = normTs(jstr(e, "watched_at"))
             val type = jstr(e, "type")
@@ -49,7 +56,10 @@ class Play(
                 val m = e.optJSONObject("movie") ?: return null
                 val ids = m.optJSONObject("ids")
                 val tid = jstr(ids, "trakt") ?: jstr(ids, "imdb") ?: return null
-                return Play(id, ts, true, jstr(m, "title"), m.optInt("year", 0), simklIds(ids), "movie:$tid", 0, 0, null)
+                return Play(
+                    id, ts, true, jstr(m, "title"), m.optInt("year", 0), simklIds(ids), "movie:$tid", 0, 0, null,
+                    isAnime(m), m.optInt("runtime", 0)
+                )
             }
             val s = e.optJSONObject("show") ?: return null
             val ep = e.optJSONObject("episode") ?: return null
@@ -60,7 +70,7 @@ class Play(
             if (epTvdb == "0") epTvdb = null
             return Play(
                 id, ts, false, jstr(s, "title"), s.optInt("year", 0), simklIds(ids), "show:$tid",
-                ep.optInt("season", 0), ep.optInt("number", 0), epTvdb
+                ep.optInt("season", 0), ep.optInt("number", 0), epTvdb, isAnime(s), ep.optInt("runtime", 0)
             )
         }
     }

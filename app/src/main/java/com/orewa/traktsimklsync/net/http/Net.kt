@@ -11,8 +11,8 @@ class StreamResult<T>(val status: Int, val value: T?, val retryAfter: String?, v
 
 object Net {
     const val APP_NAME = "trakt-simkl-sync"
-    const val APP_VERSION = "1.1"
-    const val USER_AGENT = "trakt-simkl-sync/1.1"
+    const val APP_VERSION = "1.2"
+    const val USER_AGENT = "trakt-simkl-sync/1.2"
 
     fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
@@ -83,7 +83,7 @@ object Net {
                 // per-user write lock. Trakt: honour Retry-After. Long waits are reported, not slept through.
                 val isSimkl = url.contains("simkl.com")
                 val dailyLimit = status == 429 && text.contains("limit_exceeded")
-                val writeLock = status == 400 && isSimkl && text.contains("RATE_LIMIT")
+                val writeLock = status == 400 && isSimkl && text.contains("rate_limit", ignoreCase = true)
                 val retryable = !dailyLimit &&
                     (status == 429 || status == 502 || status == 503 || status == 504 || writeLock)
                 if (retryable && attempt < retries) {

@@ -1,5 +1,8 @@
 package com.orewa.traktsimklsync.ui
 
+import android.app.KeyguardManager
+import android.os.SystemClock
+import com.orewa.traktsimklsync.background.job.MaintenanceJob
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
@@ -73,6 +76,13 @@ class MainActivity : Activity(), Actions {
         private const val REQ_CSV = 204
         private const val REQ_LETTERBOXD = 205
         private const val REQ_CLOUD = 206
+        private const val REQ_FOLDER = 220
+        private const val REQ_UNLOCK = 221
+        private const val RELOCK_MS = 30000L
+
+        // Kept for the whole process, so turning the phone does not ask again.
+        private var unlocked = false
+        private var leftAt = 0L
         private const val REQ_SETTINGS_EXPORT = 207
         private const val REQ_SETTINGS_IMPORT = 208
         const val ACTION_SYNC_NOW = "com.orewa.traktsimklsync.SYNC_NOW"
@@ -201,6 +211,10 @@ class MainActivity : Activity(), Actions {
             }
         }
         setContentView(root)
+        rootView = root
+        prompting = savedInstanceState?.getBoolean("prompting") ?: false
+        MaintenanceJob.schedule(this)
+        if (Store.appLock) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 
         selectTab(tab)
         render()
@@ -224,12 +238,52 @@ class MainActivity : Activity(), Actions {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("prompting", prompting)
         super.onSaveInstanceState(outState)
         outState.putInt(STATE_TAB, tab)
     }
 
     override fun onBackPressed() {
         if (tab != TAB_SYNC) selectTab(TAB_SYNC) else super.onBackPressed()
+    }
+
+    override fun feature(id: String) {
+        if (id == "backupFolder") {
+            try {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_FOLDER)
+            } catch (e: Exception) {
+                toast("This phone has no folder picker.")
+            }
+        } else {
+            Features(this, kit).open(id)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!Store.appLock) return
+        if (prompting) {
+            rootView?.visibility = View.INVISIBLE
+            return
+        }
+        val away = leftAt > 0L && SystemClock.elapsedRealtime() - leftAt > RELOCK_MS
+        if (unlocked && !away) return
+        unlocked = false
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        @Suppress("DEPRECATION")
+        val ask = km.createConfirmDeviceCredentialIntent("Trakt to Simkl", "Unlock to open the app")
+        if (ask == null) {
+            unlocked = true // the phone has no screen lock any more
+            return
+        }
+        rootView?.visibility = View.INVISIBLE
+        prompting = true
+        startActivityForResult(ask, REQ_UNLOCK)
+    }
+
+    override fun onStop() {
+        if (unlocked && !isChangingConfigurations) leftAt = SystemClock.elapsedRealtime()
+        super.onStop()
     }
 
     override fun onResume() {
@@ -247,10 +301,13 @@ class MainActivity : Activity(), Actions {
 
     // -------------------------------------------------------------- helpers
 
+    private var rootView: View? = null
+    private var prompting = false
+
     private fun toast(msg: String) = kit.toast(msg)
 
     /** True (with a message) while a job runs: changing accounts or sync memory then would corrupt it. */
-    private fun busy(): Boolean {
+    internal fun busy(): Boolean {
         if (SyncEngine.running) toast("Wait for the running job to finish first.")
         return SyncEngine.running
     }
@@ -422,7 +479,7 @@ class MainActivity : Activity(), Actions {
 
     override fun stopSync() = SyncEngine.cancel()
 
-    private fun startSync(preview: Boolean) {
+    internal fun startSync(preview: Boolean) {
         saveKeysFromForm()
         if (preview) {
             SyncEngine.start(true, "Preview")
@@ -988,8 +1045,32 @@ class MainActivity : Activity(), Actions {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_UNLOCK) {
+            prompting = false
+            if (resultCode == RESULT_OK) {
+                unlocked = true
+                leftAt = 0L
+                rootView?.visibility = View.VISIBLE
+            } else {
+                finish()
+            }
+            return
+        }
         if (resultCode != RESULT_OK || data == null) return
         val uri = data.data ?: return
+        if (requestCode == REQ_FOLDER) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+                Store.backupFolder = uri.toString()
+                if (Store.backupEveryDays == 0) Store.backupEveryDays = 1
+                recreate()
+            } catch (e: Exception) {
+                toast("That folder can't be used.")
+            }
+            return
+        }
         if (requestCode == REQ_BACKUP) {
             writeTo(uri, "Backup saved.") { Backup.export().toByteArray(Charsets.UTF_8) }
         } else if (requestCode == REQ_CSV) {

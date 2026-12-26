@@ -43,11 +43,13 @@ internal object LibraryRun {
     internal class Entry(val key: String, val movie: Boolean, val rating: Int, val ratedAt: String, val title: String, val year: Int, val ids: JSONObject)
 
     /** Reads the "movie" / "show" entries of a Trakt list answer (seasons and episodes are not sent). */
-    internal fun entriesOf(arr: JSONArray, ratings: Boolean, matches: Map<String, Int>, ignored: Set<String>): List<Entry> {
+    internal fun entriesOf(
+        arr: JSONArray, ratings: Boolean, matches: Map<String, Int>, ignored: Set<String>, dropped: Boolean = false
+    ): List<Entry> {
         val out = ArrayList<Entry>()
         for (i in 0 until arr.length()) {
             val e = arr.optJSONObject(i) ?: continue
-            val type = e.optString("type", "")
+            val type = e.optString("type", "").ifEmpty { if (dropped && e.has("show")) "show" else "" }
             val isMovie = type == "movie"
             if (!isMovie && type != "show") continue
             val m = e.optJSONObject(type) ?: continue
@@ -59,12 +61,12 @@ internal object LibraryRun {
             if (ratings && (rating < 1 || rating > 10)) continue
             val ids = if (matches.containsKey(key)) JSONObject().put("simkl", matches.getValue(key)) else idsOf(m.optJSONObject("ids"))
             if (ids.length() == 0) continue
-            out.add(Entry(key, isMovie, rating, normTs(e.optString(if (ratings) "rated_at" else "listed_at", "")) ?: "", m.optString("title", ""), m.optInt("year", 0), ids))
+            out.add(Entry(key, isMovie, rating, normTs(e.optString(if (ratings) "rated_at" else if (dropped) "hidden_at" else "listed_at", "")) ?: "", m.optString("title", ""), m.optInt("year", 0), ids))
         }
         return out
     }
 
-    private fun itemJson(e: Entry, ratings: Boolean): JSONObject {
+    private fun itemJson(e: Entry, ratings: Boolean, dropped: Boolean): JSONObject {
         val o = JSONObject()
         o.put("ids", e.ids)
         if (e.title.isNotEmpty()) o.put("title", e.title)
@@ -73,19 +75,21 @@ internal object LibraryRun {
             o.put("rating", e.rating)
             if (e.ratedAt.isNotEmpty()) o.put("rated_at", e.ratedAt)
         } else {
-            o.put("to", "plantowatch")
+            o.put("to", if (dropped) "dropped" else "plantowatch")
         }
         return o
     }
 
-    private fun sentKey(e: Entry, ratings: Boolean): String = if (ratings) e.key + "|" + e.rating else e.key
+    private fun sentKey(e: Entry, ratings: Boolean, dropped: Boolean): String =
+        if (ratings) e.key + "|" + e.rating else if (dropped) e.key + "|" + e.ratedAt else e.key
 
     /** [fresh] = start new request counters (false when this runs right after a sync, which keeps counting). */
     fun run(kind: String, fresh: Boolean = true): SyncResult {
         val ratings = kind == "ratings"
-        val what = if (ratings) "ratings" else "watchlist"
+        val dropped = kind == "dropped"
+        val what = if (ratings) "ratings" else if (dropped) "dropped shows" else "watchlist"
         if (!Store.traktConnected) throw com.orewa.traktsimklsync.net.http.SyncError("Connect Trakt first.")
-        val accounts = SimklAccounts.all().filter { it.connected }
+        val accounts = SimklAccounts.all().filter { it.connected && (!dropped || it.filter.shows || it.filter.anime) }
         if (accounts.isEmpty()) throw com.orewa.traktsimklsync.net.http.SyncError("Connect a Simkl account first.")
         if (fresh) {
             Guard.traktReads.set(0)
@@ -94,8 +98,10 @@ internal object LibraryRun {
 
         log("Reading your Trakt $what...")
         val sw = StringWriter()
-        TraktBackup.streamArray(if (ratings) "/users/me/ratings" else "/users/me/watchlist", sw)
-        val all = entriesOf(JSONArray(sw.toString()), ratings, TitleRules.matchIds(), TitleRules.ignoredKeys())
+        TraktBackup.streamArray(
+            if (ratings) "/users/me/ratings" else if (dropped) "/users/hidden/dropped?type=show" else "/users/me/watchlist", sw
+        )
+        val all = entriesOf(JSONArray(sw.toString()), ratings, TitleRules.matchIds(), TitleRules.ignoredKeys(), dropped)
         log("${all.size} movie/show $what on Trakt.")
         SyncEngine.progressDone = 0
         SyncEngine.progressTotal = accounts.size
@@ -107,7 +113,7 @@ internal object LibraryRun {
             SyncEngine.checkStop()
             val label = if (accounts.size > 1) acc.label else null
             try {
-                val n = SyncEngine.withTag(label) { sendTo(acc, all, ratings, what) }
+                val n = SyncEngine.withTag(label) { sendTo(acc, all, ratings, dropped, what) }
                 sentTotal += n
                 notes.append(acc.label).append(": ").append(n).append(" sent\n")
             } catch (e: com.orewa.traktsimklsync.net.http.StopRequested) {
@@ -130,10 +136,10 @@ internal object LibraryRun {
     }
 
     /** Sends what this account has not got yet. Returns how many items were accepted. */
-    private fun sendTo(acc: SimklAccount, all: List<Entry>, ratings: Boolean, what: String): Int {
-        val fileName = if (ratings) "ratings_sent.txt" else "watchlist_sent.txt"
+    private fun sendTo(acc: SimklAccount, all: List<Entry>, ratings: Boolean, dropped: Boolean, what: String): Int {
+        val fileName = if (ratings) "ratings_sent.txt" else if (dropped) "dropped_sent.txt" else "watchlist_sent.txt"
         val done = acc.files.loadLibrarySet(fileName)
-        val todo = all.filter { !done.contains(sentKey(it, ratings)) }
+        val todo = all.filter { !done.contains(sentKey(it, ratings, dropped)) }
         if (todo.isEmpty()) {
             log("Nothing new to send.")
             return 0
@@ -150,7 +156,7 @@ internal object LibraryRun {
             val idx = HashMap<String, String>()
             val byKey = HashMap<String, Entry>()
             for (e in part) {
-                (if (e.movie) movies else shows).put(itemJson(e, ratings))
+                (if (e.movie) movies else shows).put(itemJson(e, ratings, dropped))
                 byKey[e.key] = e
                 val ks = e.ids.keys()
                 while (ks.hasNext()) {
@@ -180,7 +186,7 @@ internal object LibraryRun {
             }
             for (e in part) {
                 if (refused.contains(e.key)) continue
-                done.add(sentKey(e, ratings))
+                done.add(sentKey(e, ratings, dropped))
                 accepted++
             }
             if (refused.isNotEmpty()) log("Simkl could not find ${refused.size} title(s); they are tried again next time.")

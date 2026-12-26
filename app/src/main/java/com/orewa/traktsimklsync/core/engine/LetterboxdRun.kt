@@ -27,7 +27,7 @@ internal object LetterboxdRun {
         SyncEngine.progressTotal = 0
         log("Trakt is read-only here: this app can only read your watch history.")
         log("Reading your full Trakt history to make the Letterboxd file...")
-        val read = Trakt.history(null) { m -> log(m) }
+        val read = Trakt.history(null, { m -> log(m) })
         SyncEngine.checkStop()
         val zone = TimeZone.getDefault()
         val f = LetterboxdCsv.build(read.plays, zone)

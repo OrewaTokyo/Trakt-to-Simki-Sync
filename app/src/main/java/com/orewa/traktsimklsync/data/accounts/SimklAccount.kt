@@ -1,5 +1,6 @@
 package com.orewa.traktsimklsync.data.accounts
 
+import com.orewa.traktsimklsync.core.engine.Filter
 import android.content.SharedPreferences
 import com.orewa.traktsimklsync.data.security.Crypto
 import com.orewa.traktsimklsync.net.http.SyncError
@@ -143,6 +144,16 @@ class SimklAccount internal constructor(val id: String, private val p: SharedPre
         set(v) = pl("last_full_read", v)
 
     /** Forget only the cache marker: the next sync re-reads the full Trakt list (already-sent plays are skipped). */
+    var filter: Filter
+        get() = Filter(
+            p.getBoolean("f_movies", true), p.getBoolean("f_shows", true), p.getBoolean("f_anime", true),
+            gs("f_from"), gs("f_to")
+        )
+        set(v) {
+            p.edit().putBoolean("f_movies", v.movies).putBoolean("f_shows", v.shows).putBoolean("f_anime", v.anime)
+                .putString("f_from", v.from).putString("f_to", v.to).apply()
+        }
+
     fun resetCursor() {
         traktHistoryStamp = ""
         traktCursor = ""

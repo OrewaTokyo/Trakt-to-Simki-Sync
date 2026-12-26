@@ -40,6 +40,11 @@
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <service
+            android:name=".background.job.MaintenanceJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service
             android:name=".background.surface.SyncTileService"
             android:exported="true"
             android:icon="@drawable/ic_stat_sync"

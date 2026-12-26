@@ -23,7 +23,7 @@ object Guard {
     /** Extra Trakt reads used only by the anime backup, the ratings / watchlist sync and the dashboard numbers (plain GETs of your own lists). */
     private val TRAKT_BACKUP_READS = setOf(
         "/users/me/ratings", "/users/me/watchlist", "/users/me/collection/movies",
-        "/users/me/collection/shows", "/users/me/favorites", "/users/me/lists", "/users/me/stats"
+        "/users/me/collection/shows", "/users/me/favorites", "/users/me/lists", "/users/me/stats", "/users/hidden/dropped"
     )
     private val TRAKT_LIST_ITEMS = Regex("^/users/me/lists/[0-9]+/items\$")
 
@@ -31,6 +31,8 @@ object Guard {
      * AniList is a GraphQL API: reads and writes are both POSTs to the same address, so the address alone cannot tell
      * them apart. The body of a request to it must be a plain "query" document, never a "mutation".
      */
+    private val TRAKT_CALENDAR = Regex("^/calendars/my/shows/\\d{4}-\\d{2}-\\d{2}/\\d{1,2}\$")
+
     fun checkBody(url: String, body: Any?) {
         if (!url.startsWith("https://graphql.anilist.co")) return
         val doc = try {
@@ -53,7 +55,8 @@ object Guard {
         if (host == "api.trakt.tv") {
             val readOnly = path == "/sync/history" || path == "/sync/last_activities" || path == "/users/settings" ||
                 path == "/users/me/watched/movies" || path == "/users/me/watched/shows" ||
-                path in TRAKT_BACKUP_READS || TRAKT_LIST_ITEMS.matches(path)
+                path in TRAKT_BACKUP_READS || TRAKT_LIST_ITEMS.matches(path) ||
+                TRAKT_CALENDAR.matches(path)
             if (m == "GET" && readOnly) {
                 traktReads.incrementAndGet()
                 return
@@ -71,6 +74,10 @@ object Guard {
         }
         if (host.contains("trakt")) throw SyncError("Blocked: unexpected Trakt address $host.")
         if (host == "api.simkl.com") return
+        if (host == "api.github.com") {
+            if (m == "GET" && path == "/repos/OrewaTokyo/Trakt-to-Simki-Sync/releases/latest") return
+            throw SyncError("Blocked: this app only reads its own release list from GitHub, not $m $path.")
+        }
         // ---- anime backup ----
         if (host == "graphql.anilist.co") {
             if (m == "POST" && (path == "" || path == "/")) return

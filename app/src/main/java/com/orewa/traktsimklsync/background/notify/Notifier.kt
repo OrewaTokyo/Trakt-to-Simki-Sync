@@ -58,6 +58,27 @@ object Notifier {
         return b.build()
     }
 
+    /** A separate alert; [url] opens in the browser when tapped, otherwise the app opens. */
+    fun note(ctx: Context, id: Int, title: String, text: String, url: String?) {
+        try {
+            ensureChannels(ctx)
+            val tap = if (url == null) openApp(ctx) else PendingIntent.getActivity(
+                ctx, id, Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val n = builder(ctx, CH_ALERT)
+                .setSmallIcon(R.drawable.ic_stat_sync)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .setContentIntent(tap)
+                .build()
+            (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(id, n)
+        } catch (e: Exception) {
+        }
+    }
+
     fun result(ctx: Context, title: String, text: String, problem: Boolean = false) {
         try {
             ensureChannels(ctx)

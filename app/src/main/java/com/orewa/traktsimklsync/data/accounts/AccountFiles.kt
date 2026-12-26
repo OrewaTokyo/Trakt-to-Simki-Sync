@@ -1,5 +1,7 @@
 package com.orewa.traktsimklsync.data.accounts
 
+import com.orewa.traktsimklsync.core.engine.Ledger
+import com.orewa.traktsimklsync.core.engine.LedgerEntry
 import com.orewa.traktsimklsync.core.retry.UnmatchedMeta
 import com.orewa.traktsimklsync.data.store.FileIo
 import com.orewa.traktsimklsync.data.store.IdSet
@@ -64,6 +66,26 @@ class AccountFiles(private val acc: SimklAccount, val dir: File) {
     }
 
     /** Shows that only matched on Simkl after switching the season numbering; sent that way from now on. */
+    /** What is on Simkl, by Trakt history id: used by Undo, removals and "was this synced?". */
+    fun loadLedger(): LinkedHashMap<Long, LedgerEntry> {
+        val m = LinkedHashMap<Long, LedgerEntry>()
+        for (line in FileIo.readLines(f("ledger.tsv"))) {
+            val e = Ledger.decode(line) ?: continue
+            m[e.play.id] = e
+        }
+        return m
+    }
+
+    fun saveLedger(m: Map<Long, LedgerEntry>) {
+        FileIo.tryWrite(f("ledger.tsv"), m.values.joinToString("\n") { Ledger.encode(it) })
+    }
+
+    fun loadUndone(): List<Long> = loadSet("undone_ids.txt").mapNotNull { it.toLongOrNull() }
+    fun addUndone(ids: Collection<Long>) = saveSet("undone_ids.txt", loadSet("undone_ids.txt") + ids.map { it.toString() })
+    fun clearUndone() {
+        f("undone_ids.txt").delete()
+    }
+
     fun loadOverrides(): HashSet<String> = loadSet("numbering_overrides.txt")
     fun saveOverrides(s: Set<String>) = saveSet("numbering_overrides.txt", s)
 
@@ -185,7 +207,8 @@ class AccountFiles(private val acc: SimklAccount, val dir: File) {
         for (n in listOf(
             "synced_ids.txt", "unmatched_ids.txt", "unmatched_titles.txt", "unmatched_meta.txt",
             "numbering_overrides.txt", "retry_modes.txt", "verify_gaps.txt", "gap_tried.txt",
-            "unmatched_keys.txt", "last_verify.txt", "ratings_sent.txt", "watchlist_sent.txt"
+            "unmatched_keys.txt", "last_verify.txt", "ratings_sent.txt", "watchlist_sent.txt",
+            "dropped_sent.txt", "ledger.tsv", "undone_ids.txt"
         )) {
             f(n).delete()
         }

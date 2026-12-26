@@ -166,6 +166,46 @@ object Store {
     var syncRatingsWithSync: Boolean
         get() = gb("sync_ratings", false)
         set(v) = pb("sync_ratings", v)
+    var syncDroppedWithSync: Boolean
+        get() = gb("sync_dropped", false)
+        set(v) = pb("sync_dropped", v)
+
+    /** Folder (a document tree uri) for automatic backups; "" = none chosen. */
+    var backupFolder: String
+        get() = gs("backup_folder")
+        set(v) = ps("backup_folder", v)
+
+    /** 0 = off, 1 = daily, 7 = weekly. */
+    var backupEveryDays: Int
+        get() = p.getInt("backup_days", 0)
+        set(v) {
+            p.edit().putInt("backup_days", v).apply()
+        }
+
+    var lastAutoBackup: Long
+        get() = gl("last_auto_backup")
+        set(v) = pl("last_auto_backup", v)
+
+    var loginWarnings: Boolean
+        get() = gb("login_warnings", true)
+        set(v) = pb("login_warnings", v)
+
+    var updateCheck: Boolean
+        get() = gb("update_check", true)
+        set(v) = pb("update_check", v)
+
+    var notifiedBuild: Long
+        get() = gl("notified_build")
+        set(v) = pl("notified_build", v)
+
+    var amoled: Boolean
+        get() = gb("amoled", false)
+        set(v) = pb("amoled", v)
+
+    var appLock: Boolean
+        get() = gb("app_lock", false)
+        set(v) = pb("app_lock", v)
+
     var syncWatchlistWithSync: Boolean
         get() = gb("sync_watchlist", false)
         set(v) = pb("sync_watchlist", v)

@@ -52,6 +52,36 @@ object SyncEngine {
     @Volatile
     var progressTotal: Int = 0
 
+    /** Filled by a preview: what a sync would send now. */
+    @Volatile
+    var review: List<ReviewRow> = emptyList()
+
+    /** Filled by a scan: items deleted on Trakt that are still on Simkl. */
+    @Volatile
+    var pendingRemovals: List<RemovalPlan> = emptyList()
+
+    /** Titles to leave out of the next manual sync only. */
+    @Volatile
+    var skipKeys: Set<String> = emptySet()
+
+    internal fun takeSkip(notForThisRun: Boolean): Set<String> {
+        if (notForThisRun) return emptySet()
+        val s = skipKeys
+        skipKeys = emptySet()
+        return s
+    }
+
+    @Volatile
+    private var removeJob: Pair<List<RemovalPlan>, Boolean> = Pair(emptyList(), false)
+
+    fun startScan(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("scan", "Scan", onDone)
+
+    fun startRemove(plans: List<RemovalPlan>, undo: Boolean, onDone: ((SyncResult) -> Unit)? = null): Boolean {
+        if (running) return false
+        removeJob = Pair(plans, undo)
+        return launch("remove", if (undo) "Undo" else "Removals", onDone)
+    }
+
     fun addListener(l: () -> Unit) {
         if (!listeners.contains(l)) listeners.add(l)
     }
@@ -193,7 +223,7 @@ object SyncEngine {
     /** Makes the anime backup zip from AniList, MyAnimeList and Trakt data. Reads those services only; Simkl is not used. */
     /** Sends Trakt ratings ("ratings") or the watchlist ("watchlist") to every connected Simkl account. */
     fun startLibrary(kind: String, onDone: ((SyncResult) -> Unit)? = null): Boolean =
-        launch(kind, if (kind == "ratings") "Ratings" else "Watchlist", onDone)
+        launch(kind, if (kind == "ratings") "Ratings" else if (kind == "dropped") "Dropped" else "Watchlist", onDone)
 
     fun startCloudBackup(onDone: ((SyncResult) -> Unit)? = null): Boolean = launch("cloudbackup", "Anime backup", onDone)
 
@@ -244,7 +274,9 @@ object SyncEngine {
                         "verify" -> VerifyRun.run()
                         "letterboxd" -> LetterboxdRun.run()
                         "cloudbackup" -> CloudBackupRun.run()
-                        "ratings", "watchlist" -> LibraryRun.run(kind)
+                        "ratings", "watchlist", "dropped" -> LibraryRun.run(kind)
+                        "scan" -> RemoveRun.scan()
+                        "remove" -> RemoveRun.remove(removeJob.first, removeJob.second)
                         "preview" -> SyncRun.run(true, false)
                         "repair" -> SyncRun.run(false, true)
                         else -> SyncRun.run(false, false, auto = source == "Auto-sync")
@@ -263,8 +295,12 @@ object SyncEngine {
                 }
                 // Ratings and the watchlist can follow every good sync (Settings > Sync options).
                 if (kind == "sync" && result.ok && !result.stopped) {
-                    for (extra in listOf("ratings", "watchlist")) {
-                        val on = if (extra == "ratings") Store.syncRatingsWithSync else Store.syncWatchlistWithSync
+                    for (extra in listOf("ratings", "watchlist", "dropped")) {
+                        val on = when (extra) {
+                            "ratings" -> Store.syncRatingsWithSync
+                            "watchlist" -> Store.syncWatchlistWithSync
+                            else -> Store.syncDroppedWithSync
+                        }
                         if (!on) continue
                         try {
                             val more = LibraryRun.run(extra, false)

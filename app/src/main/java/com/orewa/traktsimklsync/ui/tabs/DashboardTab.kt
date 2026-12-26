@@ -493,6 +493,9 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         "cloudbackup" -> "Anime backup"
         "ratings" -> "Ratings sync"
         "watchlist" -> "Watchlist sync"
+        "dropped" -> "Dropped shows"
+        "scan" -> "Removal check"
+        "remove" -> "Removed from Simkl"
         else -> if (r.source == "Auto-sync") "Auto-sync" else "Sync"
     }
 
@@ -500,7 +503,7 @@ class DashboardTab(private val kit: UiKit, private val act: Actions) {
         if (!r.ok && r.stopped) return "Stopped"
         if (!r.ok) return "Failed"
         return when (r.kind) {
-            "verify", "preview", "letterboxd", "cloudbackup", "ratings", "watchlist" -> r.message
+            "verify", "preview", "letterboxd", "cloudbackup", "ratings", "watchlist", "dropped", "scan", "remove" -> r.message
             else -> if (r.movies + r.episodes == 0) "Nothing new" else "+" + r.movies + " movies, +" + r.episodes + " eps"
         }
     }

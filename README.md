@@ -212,6 +212,30 @@ The build workflow also publishes every good build on `main` as a GitHub Release
 commit message as notes), so the newest APK has a stable download link. It needs `permissions: contents: write`, which the
 workflow file declares. The Unzip workflow never changes `.github/`, so copy `.github/workflows/build-apk.yml` by hand.
 
+## Sync tools, safety and app features (1.2)
+
+**Tools > Sync tools**
+
+- **Review and send:** lists what a sync would send; untick titles to skip once or ignore for good.
+- **Undo last sync:** removes what the newest sync added. Removing a movie on Simkl also removes its rating, and anything that
+  was already on Simkl before that sync goes too. Undone items stay held back until **Send undone again**.
+- **Deleted on Trakt:** reads your full history and offers to remove from Simkl what is no longer on Trakt. Nothing is removed
+  without your tick. It only knows plays recorded by this version (a full read records the earlier ones still on Trakt).
+- **Send dropped shows** (also a Settings switch): shows dropped on Trakt become *Dropped* on Simkl. Un-dropping is not mirrored.
+- **Was it synced?**, **Year stats**, **Upcoming episodes** (next 14 days).
+
+**Settings**
+
+- **Filters** (on each Simkl account card): movies, shows, anime, and a watched-date range (UTC dates). They apply to watch
+  history, not to ratings or the watchlist. After saving, tap Sync once.
+- **Automatic backup** to a folder, daily or weekly, newest 5 kept.
+- **Login warnings**, **new version notice** (GitHub releases), **AMOLED black**, **app lock** (your screen lock).
+
+Daily checks run when Android allows, so they can be late on phones that restrict background work.
+
+**Not possible:** Simkl has no field for season or episode ratings, only movie and show ratings. Trakt's season and episode
+ratings are still saved by the anime backup.
+
 ## Read-only on Trakt
 
 The app never writes to your Trakt account. Every network request passes one check
@@ -219,7 +243,9 @@ The app never writes to your Trakt account. Every network request passes one che
 
 - `api.trakt.tv`: only reads: `GET /sync/history`, `/sync/last_activities`, `/users/settings`, `/users/me/watched/movies` and
   `/users/me/watched/shows`; and, for the anime backup only, `GET /users/me/ratings`, `/watchlist`, `/collection/movies`,
-  `/collection/shows`, `/favorites`, `/lists` and `/lists/<number>/items`. Anything else is blocked.
+  `/collection/shows`, `/favorites`, `/lists` and `/lists/<number>/items`; for dropped shows and upcoming episodes,
+  `GET /users/hidden/dropped` and `/calendars/my/shows/<date>/<days>`. Anything else is blocked.
+- `api.github.com`: only `GET` of this repo's latest release, for the new-version check.
 - `auth.trakt.tv`: only the sign-in calls (device code, device token, renew login).
 - Simkl, and your own Discord webhook (`POST /api/webhooks/...` only), are the other places it may talk to. The anime backup adds
   exactly these: AniList (`POST` of the one list query) and MyAnimeList (`GET /v2/users/...`).

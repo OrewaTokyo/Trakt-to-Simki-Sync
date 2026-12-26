@@ -1,5 +1,7 @@
 package com.orewa.traktsimklsync.data.backup
 
+import com.orewa.traktsimklsync.core.engine.Filter
+import com.orewa.traktsimklsync.core.engine.Ledger
 import com.orewa.traktsimklsync.core.retry.UnmatchedMeta
 import com.orewa.traktsimklsync.data.accounts.SimklAccount
 import com.orewa.traktsimklsync.data.accounts.SimklAccounts
@@ -22,7 +24,8 @@ import java.util.TimeZone
 object Backup {
     const val FORMAT = "trakt-simkl-sync-backup"
     private const val VERSION = 2
-    private val LIBRARY_FILES = listOf("ratingsSent" to "ratings_sent.txt", "watchlistSent" to "watchlist_sent.txt")
+    private val LIBRARY_FILES = listOf("ratingsSent" to "ratings_sent.txt", "watchlistSent" to "watchlist_sent.txt",
+        "droppedSent" to "dropped_sent.txt", "undone" to "undone_ids.txt")
 
     class Summary(
         val json: JSONObject,
@@ -80,6 +83,9 @@ object Backup {
         val keyObj = JSONObject()
         for ((k, v) in files.loadUnmatchedKeys()) keyObj.put(k, v)
         o.put("unmatchedKeys", keyObj)
+        o.put("ledger", JSONArray(files.loadLedger().values.map { Ledger.encode(it) }))
+        val fl = acc.filter
+        o.put("filter", JSONArray(listOf(fl.movies, fl.shows, fl.anime, fl.from, fl.to)))
         for ((field, name) in LIBRARY_FILES) o.put(field, JSONArray(files.loadLibrarySet(name).toList()))
         return o
     }
@@ -258,6 +264,15 @@ object Backup {
                 names[k] = keyObj.optString(k)
             }
             files.saveUnmatchedKeys(names)
+        }
+        val rows = o.optJSONArray("ledger")
+        if (rows != null) {
+            val entries = (0 until rows.length()).mapNotNull { Ledger.decode(rows.optString(it)) }
+            files.saveLedger(entries.associateBy { it.play.id })
+        }
+        val fl = o.optJSONArray("filter")
+        if (fl != null && fl.length() == 5) {
+            acc.filter = Filter(fl.optBoolean(0, true), fl.optBoolean(1, true), fl.optBoolean(2, true), fl.optString(3), fl.optString(4))
         }
         for ((field, name) in LIBRARY_FILES) {
             val arr = o.optJSONArray(field) ?: continue

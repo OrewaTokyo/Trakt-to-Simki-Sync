@@ -146,6 +146,9 @@ class LogTab(private val kit: UiKit, private val act: Actions) {
         "cloudbackup" -> "Anime backup"
         "ratings" -> "Ratings sync"
         "watchlist" -> "Watchlist sync"
+        "dropped" -> "Dropped shows"
+        "scan" -> "Removal check"
+        "remove" -> "Removed from Simkl"
         else -> if (r.source == "Auto-sync") "Auto-sync" else "Sync"
     }
 
@@ -157,6 +160,9 @@ class LogTab(private val kit: UiKit, private val act: Actions) {
         "cloudbackup" -> "Anime backup"
         "ratings" -> "Ratings sync"
         "watchlist" -> "Watchlist sync"
+        "dropped" -> "Dropped shows"
+        "scan" -> "Removal check"
+        "remove" -> "Removed from Simkl"
         else -> "Sync"
     }
 

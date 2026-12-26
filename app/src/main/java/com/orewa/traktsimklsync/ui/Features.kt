@@ -1,0 +1,319 @@
+package com.orewa.traktsimklsync.ui
+
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.widget.CheckBox
+import android.widget.LinearLayout
+import com.orewa.traktsimklsync.background.job.Maintenance
+import com.orewa.traktsimklsync.core.engine.Filter
+import com.orewa.traktsimklsync.core.engine.Ledger
+import com.orewa.traktsimklsync.core.engine.RemovalPlan
+import com.orewa.traktsimklsync.core.engine.RemoveRun
+import com.orewa.traktsimklsync.core.engine.Reports
+import com.orewa.traktsimklsync.core.engine.ReviewRow
+import com.orewa.traktsimklsync.core.engine.SyncEngine
+import com.orewa.traktsimklsync.core.model.Play
+import com.orewa.traktsimklsync.core.retry.Salvage
+import com.orewa.traktsimklsync.data.accounts.SimklAccounts
+import com.orewa.traktsimklsync.data.store.Store
+import com.orewa.traktsimklsync.data.store.TitleRules
+import com.orewa.traktsimklsync.net.GitHub
+import com.orewa.traktsimklsync.net.trakt.Trakt
+import com.orewa.traktsimklsync.ui.kit.UiKit
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/** The dialogs behind review, undo, removals, search, stats, calendar, filters and the update check. */
+class Features(private val act: MainActivity, private val kit: UiKit) {
+
+    fun open(id: String) {
+        when {
+            id == "review" -> review()
+            id == "undo" -> undo()
+            id == "removals" -> removals()
+            id == "release" -> release()
+            id == "dropped" -> dropped()
+            id == "search" -> search()
+            id == "stats" -> stats()
+            id == "upcoming" -> upcoming()
+            id == "backupNow" -> inBackground("Backup") { Maintenance.autoBackup(act.applicationContext, true) }
+            id == "update" -> update()
+            id.startsWith("filters:") -> filters(id.substringAfter(':'))
+        }
+    }
+
+    private fun show(title: String, text: String) {
+        AlertDialog.Builder(act).setTitle(title).setMessage(text).setPositiveButton("Close", null).show()
+    }
+
+    private fun inBackground(title: String, task: () -> String) {
+        kit.toast("Working...")
+        Thread {
+            val text = try {
+                task()
+            } catch (e: Exception) {
+                e.message ?: e.toString()
+            }
+            act.runOnUiThread { if (!act.isFinishing && !act.isDestroyed) show(title, text) }
+        }.start()
+    }
+
+    /** A list with everything ticked; [done] gets the ticked positions. */
+    private fun checklist(title: String, rows: List<String>, ok: String, done: (BooleanArray) -> Unit) {
+        val ticked = BooleanArray(rows.size) { true }
+        AlertDialog.Builder(act).setTitle(title)
+            .setMultiChoiceItems(rows.toTypedArray<CharSequence>(), ticked) { _, i, on -> ticked[i] = on }
+            .setPositiveButton(ok) { _, _ -> done(ticked) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun count(n: Int, movie: Boolean) = if (movie) "movie" else if (n == 1) "1 episode" else "$n episodes"
+
+    private fun review() {
+        if (act.busy()) return
+        act.saveKeysFromForm()
+        kit.toast("Reading Trakt. The list opens when it is ready.")
+        SyncEngine.start(true, "Preview") { r ->
+            act.runOnUiThread {
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                if (!r.ok) show("Review", r.message) else pickTitles(SyncEngine.review)
+            }
+        }
+    }
+
+    private fun pickTitles(rows: List<ReviewRow>) {
+        if (rows.isEmpty()) {
+            show("Review", "Nothing new to send.")
+            return
+        }
+        checklist("Untick what you don't want to send", rows.map { "${it.label} - ${count(it.plays, it.isMovie)}" }, "Continue") { t ->
+            val left = rows.filterIndexed { i, _ -> !t[i] }
+            if (left.size == rows.size) return@checklist
+            if (left.isEmpty()) {
+                if (!act.busy()) act.startSync(false)
+                return@checklist
+            }
+            val note = if (Store.autoSync) " Auto-sync is on, so 'Not now' only lasts until its next run." else ""
+            AlertDialog.Builder(act).setTitle("${left.size} title(s) unticked")
+                .setMessage("Skip them this time, or never send them? 'Never' adds them to the ignored list.$note")
+                .setPositiveButton("Not now") { _, _ ->
+                    if (!act.busy()) {
+                        SyncEngine.skipKeys = left.map { it.key }.toSet()
+                        act.startSync(false)
+                    }
+                }
+                .setNegativeButton("Never") { _, _ ->
+                    if (!act.busy()) {
+                        for (row in left) TitleRules.ignore(row.key, row.label)
+                        act.startSync(false)
+                    }
+                }
+                .setNeutralButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun undo() {
+        if (act.busy()) return
+        val plans = SimklAccounts.usable().mapNotNull { a ->
+            val plays = Ledger.lastRun(a.files.loadLedger().values)
+            if (plays.isEmpty()) null else RemovalPlan(a.id, a.label, plays)
+        }
+        if (plans.isEmpty()) show("Undo last sync", "There is no sync to undo. Only syncs made with this version or later are recorded.")
+        else chooseRemoval(plans, true)
+    }
+
+    private fun removals() {
+        if (act.busy()) return
+        kit.toast("Comparing your full Trakt history...")
+        SyncEngine.startScan { r ->
+            act.runOnUiThread {
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                val plans = SyncEngine.pendingRemovals
+                if (!r.ok || plans.isEmpty()) show("Deleted on Trakt", r.message) else chooseRemoval(plans, false)
+            }
+        }
+    }
+
+    private fun chooseRemoval(plans: List<RemovalPlan>, undo: Boolean) {
+        class Row(val plan: RemovalPlan, val plays: List<Play>)
+
+        val rows = plans.flatMap { p -> p.plays.groupBy { it.key }.values.map { Row(p, it) } }
+        val labels = rows.map {
+            val who = if (plans.size > 1) "[${it.plan.label}] " else ""
+            "$who${it.plays[0].label} - ${count(it.plays.size, it.plays[0].isMovie)}"
+        }
+        checklist(if (undo) "Undo last sync" else "Deleted on Trakt: remove from Simkl?", labels, "Continue") { t ->
+            val chosen = rows.filterIndexed { i, _ -> t[i] }
+            if (chosen.isEmpty()) return@checklist
+            val out = chosen.groupBy { it.plan }.map { (p, l) -> RemovalPlan(p.accountId, p.label, l.flatMap { it.plays }) }
+            var m = "Movies are removed from your Simkl library completely, including their rating. " +
+                "Episodes are only un-marked; the show stays."
+            if (undo) m += " If something was already on Simkl before that sync, this removes it too."
+            AlertDialog.Builder(act).setTitle("Remove ${out.sumOf { it.plays.size }} item(s) from Simkl?").setMessage(m)
+                .setPositiveButton("Remove") { _, _ -> if (!act.busy()) SyncEngine.startRemove(out, undo) }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun release() {
+        if (act.busy()) return
+        val n = RemoveRun.releaseUndone()
+        kit.toast(if (n == 0) "There are no undone items." else "$n item(s) will be sent again at the next sync.")
+    }
+
+    private fun dropped() {
+        if (act.busy()) return
+        AlertDialog.Builder(act).setTitle("Send dropped shows?")
+            .setMessage("Shows you dropped on Trakt are moved to Dropped on Simkl, on every connected account.")
+            .setPositiveButton("Send") { _, _ ->
+                if (!act.busy() && SyncEngine.startLibrary("dropped")) act.selectTab(TAB_LOG)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun search() {
+        val box = kit.edit("Part of a title", false, android.view.View.generateViewId())
+        AlertDialog.Builder(act).setTitle("Was this synced?").setView(box)
+            .setPositiveButton("Search") { _, _ ->
+                val q = box.text.toString().trim()
+                if (q.isNotEmpty()) inBackground("Results for \"$q\"") { find(q) }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun find(q: String): String {
+        val sb = StringBuilder()
+        val accounts = SimklAccounts.all()
+        for (a in accounts) {
+            val lines = ArrayList<String>()
+            val hits = a.files.loadLedger().values.map { it.play }.filter { it.title?.contains(q, true) == true }
+            for (plays in hits.groupBy { it.key }.values) {
+                val first = plays[0]
+                lines.add(
+                    if (first.isMovie) {
+                        "✓ ${first.label} - sent, watched ${plays.minOf { it.watchedAt }.take(10)}"
+                    } else {
+                        "✓ ${first.label} - " + Salvage.rangesText(plays.map { "${it.season}:${it.number}" }.toSet())
+                    }
+                )
+            }
+            for ((title, n) in a.files.loadUnmatchedTitles()) {
+                if (title.contains(q, true)) lines.add("✗ $title - Simkl could not match $n play(s)")
+            }
+            if (lines.isEmpty()) continue
+            if (accounts.size > 1) sb.append(a.label).append('\n')
+            sb.append(lines.joinToString("\n")).append("\n\n")
+        }
+        for ((_, label) in TitleRules.ignoredList()) {
+            if (label.contains(q, true)) sb.append("– $label is on your ignored list\n")
+        }
+        if (sb.isEmpty()) {
+            sb.append("No record of it being sent. The record grows with each sync; 'Deleted on Trakt' in Tools fills it from your whole history.")
+        }
+        return sb.toString().trim()
+    }
+
+    private fun stats() {
+        val now = Calendar.getInstance().get(Calendar.YEAR)
+        val years = (now downTo now - 9).toList()
+        AlertDialog.Builder(act).setTitle("Watch stats for")
+            .setItems(years.map { it.toString() }.toTypedArray<CharSequence>()) { _, i ->
+                val y = years[i]
+                inBackground("$y on Trakt") {
+                    // A day either side, because the year is counted in this phone's time zone.
+                    val read = Trakt.history("${y - 1}-12-31T00:00:00Z", {}, true, "${y + 1}-01-02T00:00:00Z")
+                    Reports.year(read.plays, y, TimeZone.getDefault())
+                }
+            }
+            .show()
+    }
+
+    private fun upcoming() {
+        inBackground("Next 14 days") {
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            Reports.calendar(Trakt.calendar(today, 14), TimeZone.getDefault())
+        }
+    }
+
+    private fun filters(accountId: String) {
+        if (act.busy()) return
+        val acc = SimklAccounts.get(accountId) ?: return
+        val f = acc.filter
+        val col = kit.vertical()
+        val pad = kit.dp(20)
+        col.setPadding(pad, kit.dp(8), pad, 0)
+        fun box(label: String, on: Boolean): CheckBox {
+            val c = CheckBox(act)
+            c.text = label
+            c.isChecked = on
+            col.addView(c, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            return c
+        }
+        val movies = box("Movies", f.movies)
+        val shows = box("Shows", f.shows)
+        val anime = box("Anime (series and films)", f.anime)
+        val from = kit.edit("Watched from (yyyy-mm-dd), blank = any", false, android.view.View.generateViewId())
+        val to = kit.edit("Watched until (yyyy-mm-dd), blank = any", false, android.view.View.generateViewId())
+        from.setText(f.from)
+        to.setText(f.to)
+        col.addView(from, kit.lp(8, 0))
+        col.addView(to, kit.lp(8, 0))
+        AlertDialog.Builder(act).setTitle("Filters for ${acc.label}").setView(col)
+            .setPositiveButton("Save") { _, _ ->
+                val a = from.text.toString().trim()
+                val b = to.text.toString().trim()
+                val date = Regex("^(\\d{4}-\\d{2}-\\d{2})?$")
+                if (!date.matches(a) || !date.matches(b)) {
+                    kit.toast("Not saved: write dates as yyyy-mm-dd.")
+                } else if (!act.busy()) {
+                    acc.filter = Filter(movies.isChecked, shows.isChecked, anime.isChecked, a, b)
+                    // Read everything again, so plays the old filter left out are picked up.
+                    acc.resetCursor()
+                    kit.toast("Saved. Tap Sync once to apply; auto-sync waits for that.")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun update() {
+        kit.toast("Checking GitHub...")
+        Thread {
+            val r = try {
+                GitHub.latest()
+            } catch (e: Exception) {
+                null
+            }
+            act.runOnUiThread {
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                val mine = Maintenance.currentBuild(act)
+                if (r == null) {
+                    show("Update", "Could not reach GitHub.")
+                } else if (r.build <= mine) {
+                    show("Update", "You have the newest build ($mine).")
+                } else {
+                    AlertDialog.Builder(act).setTitle("Build ${r.build} is available")
+                        .setMessage("You have build $mine. Save a backup first: if Android refuses to install over this one, you have to uninstall, which erases the app's data.")
+                        .setPositiveButton("Open GitHub") { _, _ ->
+                            try {
+                                act.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(r.url)))
+                            } catch (e: Exception) {
+                                kit.toast("No browser found.")
+                            }
+                        }
+                        .setNegativeButton("Later", null)
+                        .show()
+                }
+            }
+        }.start()
+    }
+}

@@ -58,6 +58,30 @@ class ToolsTab(private val kit: UiKit, private val act: Actions) {
         doctor.addView(doctorBox, kit.lp(8, 0))
         body.addView(doctor, kit.lp(0, 12))
 
+        fun group(title: String, hint: String, vararg buttons: Pair<String, String>) {
+            val card = kit.card()
+            card.addView(kit.cardTitle(title))
+            card.addView(kit.cardText(hint))
+            for (pair in buttons.toList().chunked(2)) {
+                val views = pair.map { (label, id) -> kit.btn(label, Kind.TONAL) { act.feature(id) } }
+                card.addView(kit.rowOf(*views.toTypedArray()), kit.lp(8, 0))
+            }
+            body.addView(card, kit.lp(0, 12))
+        }
+        body.addView(kit.sectionLabel("Sync tools"))
+        group(
+            "Control what is on Simkl",
+            "Choose titles before sending, take back the last sync, or remove what you deleted on Trakt.",
+            "Review and send" to "review", "Undo last sync" to "undo",
+            "Deleted on Trakt" to "removals", "Send undone again" to "release",
+            "Send dropped shows" to "dropped"
+        )
+        group(
+            "Your watching",
+            "Look up a title, see a year in numbers, or what airs next. Trakt is only read.",
+            "Was it synced?" to "search", "Year stats" to "stats", "Upcoming episodes" to "upcoming"
+        )
+
         body.addView(kit.sectionLabel("Check"))
         val verify = kit.card()
         verify.addView(kit.cardTitle("Verify"))

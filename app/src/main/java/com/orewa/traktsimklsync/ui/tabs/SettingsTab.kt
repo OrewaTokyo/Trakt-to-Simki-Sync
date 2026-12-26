@@ -274,6 +274,66 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         body.addView(options, kit.lp(0, 12))
 
         // ---- anime backup ----
+        kit.addDivider(options, 0, 0)
+        options.addView(
+            kit.switchRow("Send dropped shows with each sync", "Shows dropped on Trakt become Dropped on Simkl.", Store.syncDroppedWithSync) {
+                Store.syncDroppedWithSync = it
+            }
+        )
+
+        body.addView(kit.sectionLabel("Safety and app"))
+        val safety = kit.card()
+        safety.addView(kit.cardTitle("Automatic backup"))
+        safety.addView(
+            kit.cardText(
+                if (Store.backupFolder.isEmpty()) "Choose a folder; the newest 5 backups are kept there."
+                else "Folder chosen. The newest 5 backups are kept there."
+            )
+        )
+        val periods = listOf(0, 1, 7)
+        safety.addView(
+            kit.segmented(listOf("Off", "Daily", "Weekly"), periods.indexOf(Store.backupEveryDays).coerceAtLeast(0)) {
+                Store.backupEveryDays = periods[it]
+            }.view
+        )
+        safety.addView(
+            kit.rowOf(
+                kit.btn("Choose folder", Kind.TONAL) { act.feature("backupFolder") },
+                kit.btn("Back up now", Kind.TONAL) { act.feature("backupNow") }
+            ),
+            kit.lp(8, 0)
+        )
+        kit.addDivider(safety, 8, 0)
+        safety.addView(
+            kit.switchRow("Warn when a login stops working", "Checked daily while auto-sync is on.", Store.loginWarnings) {
+                Store.loginWarnings = it
+            }
+        )
+        kit.addDivider(safety, 0, 0)
+        safety.addView(
+            kit.switchRow("Tell me about new versions", "Looks at this app's GitHub releases once a day.", Store.updateCheck) {
+                Store.updateCheck = it
+            }
+        )
+        safety.addView(kit.btn("Check for update now", Kind.TONAL) { act.feature("update") }, kit.lp(0, 8))
+        kit.addDivider(safety, 0, 0)
+        safety.addView(
+            kit.switchRow("AMOLED black", "Pure black when the phone is in dark mode.", Store.amoled) {
+                Store.amoled = it
+                (kit.ctx as? android.app.Activity)?.recreate()
+            }
+        )
+        kit.addDivider(safety, 0, 0)
+        safety.addView(
+            kit.switchRow("App lock", "Ask for your screen lock to open the app.", Store.appLock) {
+                val km = kit.ctx.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+                if (it && !km.isDeviceSecure) kit.toast("Set a screen lock on the phone first.")
+                Store.appLock = it && km.isDeviceSecure
+                (kit.ctx as? android.app.Activity)?.recreate()
+            }
+        )
+        body.addView(safety, kit.lp(0, 12))
+
         body.addView(kit.sectionLabel("Anime backup"))
         body.addView(
             kit.text(
@@ -384,6 +444,7 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
             card.addView(views.box, kit.lp(10, 0))
             val links = kit.horizontal()
             links.addView(link("Rename") { act.onRenameSimklAccount(acc.id) })
+            links.addView(link("Filters") { act.feature("filters:" + acc.id) })
             links.addView(link("Remove") { act.onRemoveSimklAccount(acc.id) })
             card.addView(links)
             simklList.addView(card, kit.lp(0, 10))
