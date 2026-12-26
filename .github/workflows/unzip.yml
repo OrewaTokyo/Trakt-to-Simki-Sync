@@ -12,12 +12,21 @@ on:
 
 permissions:
   contents: write
+  actions: write # lets this workflow start the APK build
+
+# Two uploads in a row are handled one after the other.
+concurrency:
+  group: unzip
+  cancel-in-progress: false
 
 jobs:
   unzip:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
+        with:
+          ref: main # the newest main, also when this run had to wait
 
       - name: Extract zip files in repo root
         run: |
@@ -49,13 +58,25 @@ jobs:
           fi
 
       - name: Commit changes
+        id: commit
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
           if git diff --cached --quiet; then
             echo "Nothing changed."
-          else
-            git commit -m "Unzip upload"
-            git push
+            exit 0
           fi
+          if git diff --cached --name-only | grep -qE '^(app/|build\.gradle$|settings\.gradle$|gradle\.properties$)'; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+          git commit -m "Unzip upload"
+          git pull --rebase
+          git push
+
+      # A push made with the default token does not start other workflows, so the build is started here.
+      - name: Start the APK build
+        if: steps.commit.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build-apk.yml --ref main
