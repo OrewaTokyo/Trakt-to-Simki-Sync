@@ -60,14 +60,24 @@ object SyncEngine {
     @Volatile
     var pendingRemovals: List<RemovalPlan> = emptyList()
 
-    /** Titles to leave out of the next manual sync only. */
+    /** Plays to leave out of the next manual sync only. */
     @Volatile
-    var skipKeys: Set<String> = emptySet()
+    var skipIds: Set<Long> = emptySet()
 
-    internal fun takeSkip(notForThisRun: Boolean): Set<String> {
+    internal fun takeSkip(notForThisRun: Boolean): Set<Long> {
         if (notForThisRun) return emptySet()
-        val s = skipKeys
-        skipKeys = emptySet()
+        val s = skipIds
+        skipIds = emptySet()
+        return s
+    }
+
+    /** Title keys the next repair is limited to; empty = every gap. */
+    @Volatile
+    var repairOnly: Set<String> = emptySet()
+
+    internal fun takeRepairOnly(): Set<String> {
+        val s = repairOnly
+        repairOnly = emptySet()
         return s
     }
 

@@ -28,6 +28,59 @@ class AuthState(
 object Auth {
     const val TRAKT = "trakt"
 
+    const val REDIRECT = "traktsimklsync://trakt"
+
+    /** The page to open for browser sign-in. The verifier stays on the phone until Trakt sends the code back. */
+    fun browserSignInUrl(): String {
+        val verifier = Pkce.random()
+        val state = Pkce.random()
+        Store.pkceVerifier = verifier
+        Store.pkceState = state
+        counter(TRAKT).incrementAndGet()
+        states.remove(TRAKT)
+        return Trakt.AUTH + "/oauth/authorize?response_type=code&client_id=" + Net.enc(Store.traktClientId) +
+            "&redirect_uri=" + Net.enc(REDIRECT) + "&state=" + state +
+            "&code_challenge=" + Pkce.challenge(verifier) + "&code_challenge_method=S256"
+    }
+
+    /** [code] and [state] come from the redirect. Anything that was not asked for here is ignored. */
+    fun finishBrowserSignIn(code: String?, state: String?) {
+        val verifier = Store.pkceVerifier
+        if (verifier.isEmpty() || state == null || state != Store.pkceState) return
+        Store.pkceVerifier = ""
+        Store.pkceState = ""
+        val gen = counter(TRAKT).incrementAndGet()
+        if (code.isNullOrEmpty()) {
+            set(TRAKT, gen, AuthState("error", "Sign-in was cancelled on Trakt."))
+            return
+        }
+        set(TRAKT, gen, AuthState("starting", "Finishing the sign-in..."))
+        Thread {
+            try {
+                val body = JSONObject().put("grant_type", "authorization_code").put("code", code)
+                    .put("client_id", Store.traktClientId).put("redirect_uri", REDIRECT).put("code_verifier", verifier)
+                val p = Net.call("POST", Trakt.AUTH + "/oauth/token", Trakt.headers(), json = body)
+                val o = p.obj()
+                if (p.status == 200 && o != null && o.has("access_token")) {
+                    Trakt.saveTokens(o)
+                    Store.traktTokenRedirect = REDIRECT
+                    val note = try {
+                        AccountCheck.trakt()
+                    } catch (e: Exception) {
+                        ""
+                    }
+                    set(TRAKT, gen, AuthState("done", "Trakt connected.$note"))
+                } else {
+                    val m = Trakt.problem(p.status)
+                        ?: "Trakt did not accept the sign-in (${p.status}). Check that $REDIRECT is a redirect URI of your app."
+                    set(TRAKT, gen, AuthState("error", m))
+                }
+            } catch (e: Exception) {
+                set(TRAKT, gen, AuthState("error", e.message ?: e.toString()))
+            }
+        }.start()
+    }
+
     fun simklKey(accountId: String): String = "simkl:$accountId"
 
     private fun accountOf(svc: String): SimklAccount? =
@@ -104,7 +157,7 @@ object Auth {
         )
         val d = first.obj()
         if (first.status != 200 || d == null) {
-            set(TRAKT, gen, AuthState("error", "Trakt refused the Client ID (${first.status}). Check it."))
+            set(TRAKT, gen, AuthState("error", Trakt.problem(first.status) ?: "Trakt refused the Client ID (${first.status}). Check it."))
             return
         }
         val deviceCode = d.getString("device_code")
@@ -114,7 +167,7 @@ object Auth {
             TRAKT, gen,
             AuthState(
                 "pending", "Open the link, sign in to Trakt and enter the code.",
-                d.getString("user_code"), d.optString("verification_url", "https://trakt.tv/activate")
+                d.getString("user_code"), d.optString("verification_url", "https://auth.trakt.tv/activate")
             )
         )
         while (System.currentTimeMillis() < deadline) {
@@ -131,6 +184,7 @@ object Auth {
             val o = p.obj()
             if (p.status == 200 && o != null && o.has("access_token")) {
                 Trakt.saveTokens(o)
+                Store.traktTokenRedirect = ""
                 val note = try {
                     AccountCheck.trakt()
                 } catch (e: Exception) {

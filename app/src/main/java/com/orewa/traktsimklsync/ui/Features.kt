@@ -1,5 +1,7 @@
 package com.orewa.traktsimklsync.ui
 
+import com.orewa.traktsimklsync.core.engine.ReviewEpisode
+import com.orewa.traktsimklsync.net.auth.Auth
 import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
@@ -33,6 +35,8 @@ class Features(private val act: MainActivity, private val kit: UiKit) {
     fun open(id: String) {
         when {
             id == "review" -> review()
+            id == "fixGaps" -> fixGaps()
+            id == "oneTap" -> oneTap()
             id == "undo" -> undo()
             id == "removals" -> removals()
             id == "release" -> release()
@@ -63,8 +67,10 @@ class Features(private val act: MainActivity, private val kit: UiKit) {
     }
 
     /** A list with everything ticked; [done] gets the ticked positions. */
-    private fun checklist(title: String, rows: List<String>, ok: String, done: (BooleanArray) -> Unit) {
-        val ticked = BooleanArray(rows.size) { true }
+    private fun checklist(
+        title: String, rows: List<String>, ok: String, start: BooleanArray? = null, done: (BooleanArray) -> Unit
+    ) {
+        val ticked = start ?: BooleanArray(rows.size) { true }
         AlertDialog.Builder(act).setTitle(title)
             .setMultiChoiceItems(rows.toTypedArray<CharSequence>(), ticked) { _, i, on -> ticked[i] = on }
             .setPositiveButton(ok) { _, _ -> done(ticked) }
@@ -86,36 +92,118 @@ class Features(private val act: MainActivity, private val kit: UiKit) {
         }
     }
 
-    private fun pickTitles(rows: List<ReviewRow>) {
+    /** Tap a movie to toggle it, or a show to choose its episodes. [off] holds the unticked play ids. */
+    private fun pickTitles(rows: List<ReviewRow>, off: HashSet<Long> = HashSet(), at: Int = 0) {
         if (rows.isEmpty()) {
             show("Review", "Nothing new to send.")
             return
         }
-        checklist("Untick what you don't want to send", rows.map { "${it.label} - ${count(it.plays, it.isMovie)}" }, "Continue") { t ->
-            val left = rows.filterIndexed { i, _ -> !t[i] }
-            if (left.size == rows.size) return@checklist
-            if (left.isEmpty()) {
-                if (!act.busy()) act.startSync(false)
-                return@checklist
-            }
-            val note = if (Store.autoSync) " Auto-sync is on, so 'Not now' only lasts until its next run." else ""
-            AlertDialog.Builder(act).setTitle("${left.size} title(s) unticked")
-                .setMessage("Skip them this time, or never send them? 'Never' adds them to the ignored list.$note")
-                .setPositiveButton("Not now") { _, _ ->
-                    if (!act.busy()) {
-                        SyncEngine.skipKeys = left.map { it.key }.toSet()
-                        act.startSync(false)
-                    }
-                }
-                .setNegativeButton("Never") { _, _ ->
-                    if (!act.busy()) {
-                        for (row in left) TitleRules.ignore(row.key, row.label)
-                        act.startSync(false)
-                    }
-                }
-                .setNeutralButton("Cancel", null)
-                .show()
+        fun isOff(e: ReviewEpisode) = e.ids.all { it in off }
+        val labels = rows.map { row ->
+            val on = row.episodes.count { !isOff(it) }
+            val mark = if (on == 0) "☐" else if (on == row.episodes.size) "☑" else "◪"
+            val extra = if (row.isMovie) "movie" else "$on of ${row.episodes.size} episodes"
+            "$mark  ${row.label} - $extra"
         }
+        val dialog = AlertDialog.Builder(act).setTitle("Tap a title to change it")
+            .setItems(labels.toTypedArray<CharSequence>()) { _, i ->
+                val row = rows[i]
+                if (row.episodes.size == 1) {
+                    val ids = row.episodes[0].ids
+                    if (isOff(row.episodes[0])) off.removeAll(ids.toSet()) else off.addAll(ids)
+                    pickTitles(rows, off, i)
+                } else {
+                    val start = BooleanArray(row.episodes.size) { !isOff(row.episodes[it]) }
+                    checklist(row.label, row.episodes.map { it.name }, "Done", start) { t ->
+                        row.episodes.forEachIndexed { k, e -> if (t[k]) off.removeAll(e.ids.toSet()) else off.addAll(e.ids) }
+                        pickTitles(rows, off, i)
+                    }
+                }
+            }
+            .setPositiveButton("Continue") { _, _ -> sendReviewed(rows, off) }
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.show()
+        dialog.listView?.setSelection(at)
+    }
+
+    private fun sendReviewed(rows: List<ReviewRow>, off: Set<Long>) {
+        if (act.busy()) return
+        if (off.isEmpty()) {
+            act.startSync(false)
+            return
+        }
+        val note = if (Store.autoSync) " Auto-sync is on, so 'Not now' only lasts until its next run." else ""
+        AlertDialog.Builder(act).setTitle("Some items are unticked")
+            .setMessage(
+                "Skip them this time, or never send them? 'Never' puts whole titles on the ignored list; single " +
+                    "episodes are held back until 'Send undone again'.$note"
+            )
+            .setPositiveButton("Not now") { _, _ ->
+                if (!act.busy()) {
+                    SyncEngine.skipIds = off.toSet()
+                    act.startSync(false)
+                }
+            }
+            .setNegativeButton("Never") { _, _ ->
+                if (!act.busy()) {
+                    val held = ArrayList<Long>()
+                    for (row in rows) {
+                        val gone = row.episodes.flatMap { it.ids }.filter { it in off }
+                        if (gone.size == row.episodes.sumOf { it.ids.size }) TitleRules.ignore(row.key, row.label)
+                        else held.addAll(gone)
+                    }
+                    if (held.isNotEmpty()) RemoveRun.holdBack(held)
+                    act.startSync(false)
+                }
+            }
+            .setNeutralButton("Cancel", null)
+            .show()
+    }
+
+    private fun fixGaps() {
+        if (act.busy()) return
+        val names = LinkedHashMap<String, String>()
+        for (a in SimklAccounts.all()) {
+            val known = a.files.loadGapNames()
+            for (key in a.files.loadGapKeys()) names[key] = known[key] ?: key
+        }
+        if (names.isEmpty()) {
+            show("Fix gaps", "Run Verify first.")
+            return
+        }
+        val keys = names.keys.toList()
+        checklist("Re-send which titles?", keys.map { names.getValue(it) }, "Fix") { t ->
+            val chosen = keys.filterIndexed { i, _ -> t[i] }
+            if (chosen.isNotEmpty() && !act.busy()) {
+                SyncEngine.repairOnly = if (chosen.size == keys.size) emptySet() else chosen.toSet()
+                act.runRepair()
+            }
+        }
+    }
+
+    private fun oneTap() {
+        if (act.busy()) return
+        act.saveKeysFromForm()
+        if (Store.traktClientId.isEmpty()) {
+            show("One-tap sign-in", "Save your Trakt Client ID first.")
+            return
+        }
+        AlertDialog.Builder(act).setTitle("One-tap sign-in")
+            .setMessage(
+                "Once only: add ${Auth.REDIRECT} to the Redirect URIs of your app at developer.trakt.tv/apps. " +
+                    "Trakt warns about this kind of address; it is fine for your own app. If it fails, use Connect."
+            )
+            .setPositiveButton("Sign in") { _, _ ->
+                try {
+                    act.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Auth.browserSignInUrl())))
+                } catch (e: Exception) {
+                    kit.toast("No browser found.")
+                }
+            }
+            .setNeutralButton("Copy address") { _, _ -> act.onCopyCode(Auth.REDIRECT) }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun undo() {

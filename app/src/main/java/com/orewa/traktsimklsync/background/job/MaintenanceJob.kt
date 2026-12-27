@@ -1,5 +1,7 @@
 package com.orewa.traktsimklsync.background.job
 
+import com.orewa.traktsimklsync.core.engine.Reports
+import java.util.TimeZone
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
@@ -30,7 +32,7 @@ class MaintenanceJob : JobService() {
         Diag.init(this)
         val ctx = applicationContext
         Thread {
-            for (task in listOf({ Maintenance.autoBackup(ctx, false) }, { Maintenance.checkLogins(ctx) }, { Maintenance.checkUpdate(ctx) })) {
+            for (task in listOf({ Maintenance.autoBackup(ctx, false) }, { Maintenance.checkLogins(ctx) }, { Maintenance.checkUpdate(ctx) }, { Maintenance.checkEpisodes(ctx) })) {
                 try {
                     task()
                 } catch (e: Exception) {
@@ -127,6 +129,19 @@ object Maintenance {
         if (problems.isNotEmpty()) {
             Notifier.note(ctx, 44, "Sign in again: auto-sync will fail", problems.joinToString("\n"), null)
         }
+    }
+
+    /** One notification a day listing the episodes of your shows that air today. */
+    fun checkEpisodes(ctx: Context) {
+        if (!Store.episodeAlerts || !Store.traktConnected || SyncEngine.running) return
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val today = fmt.format(Date())
+        if (Store.lastEpisodeAlert == today) return
+        // Trakt's dates are UTC, so ask from yesterday and keep what falls on today here.
+        val from = fmt.format(Date(System.currentTimeMillis() - 86400000L))
+        val list = Reports.airingOn(Trakt.calendar(from, 3), TimeZone.getDefault(), today)
+        Store.lastEpisodeAlert = today
+        if (list.isNotEmpty()) Notifier.note(ctx, 46, "New today: ${list.size} episode(s)", list.joinToString("\n"), null)
     }
 
     fun currentBuild(ctx: Context): Int {

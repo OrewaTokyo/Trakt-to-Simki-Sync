@@ -110,6 +110,16 @@ internal object RemoveRun {
         return SyncResult(true, m, 0, 0)
     }
 
+    /** Keeps these plays from being sent, until "Send undone again". */
+    fun holdBack(ids: List<Long>) {
+        for (acc in SimklAccounts.usable()) {
+            val synced = acc.files.syncedSet()
+            synced.addAll(ids)
+            acc.files.commitSynced(synced)
+            acc.files.addUndone(ids)
+        }
+    }
+
     fun releaseUndone(): Int {
         var n = 0
         for (acc in SimklAccounts.all()) {

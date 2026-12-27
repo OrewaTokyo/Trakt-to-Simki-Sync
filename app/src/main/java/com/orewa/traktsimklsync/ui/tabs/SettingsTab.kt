@@ -133,6 +133,7 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         trakt = accountBlock(Auth.TRAKT, "Trakt")
         traktCard.addView(head(trakt, kit.text("Trakt", 16f, pal.fg, true)))
         traktCard.addView(trakt.box, kit.lp(10, 0))
+        traktCard.addView(kit.btn("One-tap sign in (browser)", Kind.TONAL) { act.feature("oneTap") }, kit.lp(10, 0))
         kit.addDivider(traktCard, 16, 0)
         keysToggle = kit.text("", 14f, pal.accent, true)
         keysToggle.setPadding(0, kit.dp(14), 0, kit.dp(4))
@@ -307,6 +308,13 @@ class SettingsTab(private val kit: UiKit, private val act: Actions) {
         safety.addView(
             kit.switchRow("Warn when a login stops working", "Checked daily while auto-sync is on.", Store.loginWarnings) {
                 Store.loginWarnings = it
+            }
+        )
+        kit.addDivider(safety, 0, 0)
+        safety.addView(
+            kit.switchRow("New episodes today", "One notification a day for your shows that air today.", Store.episodeAlerts) {
+                Store.episodeAlerts = it
+                if (it) act.feature("askNotifications")
             }
         )
         kit.addDivider(safety, 0, 0)

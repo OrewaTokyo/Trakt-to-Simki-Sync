@@ -30,7 +30,7 @@ object TraktBackup {
                 limit = SAFE_LIMIT
                 r = Trakt.readRaw("$path${glue}page=$page&limit=$limit")
             }
-            if (r.status != 200) throw SyncError("Trakt $path returned ${r.status}: ${r.body.take(150)}")
+            if (r.status != 200) throw SyncError(Trakt.problem(r.status) ?: "Trakt $path returned ${r.status}: ${r.body.take(150)}")
             val arr = r.arr() ?: throw SyncError("Trakt $path did not answer with a list.")
             val before = count
             count = JsonPages.appendObjects(w, arr, count)

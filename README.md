@@ -93,8 +93,8 @@ A debug-signed and a release-signed build can't update each other - uninstall fi
 1. **Trakt app** - https://developer.trakt.tv/apps
    - Copy the *Client ID*. New Trakt apps have **no Client Secret**, and this app doesn't need one
      (leave that field empty; older apps that still have one can paste it).
-   - Sign-in uses Trakt's device code, so the app's redirect URI isn't used for it. If Trakt asks you to
-     enter one, put the same value in the app's *Trakt redirect URI* box; it is only used to renew the login.
+   - **Connect** uses Trakt's device code, which needs no redirect URI. **One-tap sign in** needs `traktsimklsync://trakt`
+     among the app's redirect URIs.
 2. **Simkl app** - https://simkl.com/settings/developer/
    - OAuth 2.0 (AUTH V2) type. Copy the *Client ID*.
    - **One app per Simkl account**: each Simkl account uses its own Client ID (API key).
@@ -235,6 +235,22 @@ Daily checks run when Android allows, so they can be late on phones that restric
 
 **Not possible:** Simkl has no field for season or episode ratings, only movie and show ratings. Trakt's season and episode
 ratings are still saved by the anime backup.
+
+## Added in 1.3
+
+- **One-tap sign in** (Settings > Trakt): sign in through the browser with PKCE instead of typing a code. Add
+  `traktsimklsync://trakt` to your Trakt app's redirect URIs once. Trakt warns about custom addresses; the **Connect** code
+  sign-in still works.
+- **Fix gaps** lets you choose which titles to re-send.
+- **Review and send** lets you untick single episodes: tap a show.
+- **Verify** follows each account's filters. With a date filter it can miss a gap, because Simkl only reports how many
+  episodes of a show are watched, not which dates.
+- **New episodes today** (Settings): one notification a day. The daily check runs when Android allows, so it may arrive late
+  in the day.
+- Plain messages for a locked, limited or unapproved Trakt account.
+
+**Do once on Trakt:** link your GitHub account at developer.trakt.tv/apps before 1 January 2027, or your app is treated as
+unapproved.
 
 ## Read-only on Trakt
 
@@ -380,12 +396,11 @@ This repo is updated by pushing a `.zip` to the repo root (the *Unzip* workflow 
 
 ## Android and build
 
-- The app targets Android 15 (API 35, compile SDK 35, Android Gradle Plugin 8.7.3, Kotlin 1.9.24, Gradle 8.9). Android 15
+- The app targets Android 16 (API 36, compile SDK 36, Android Gradle Plugin 8.13.2, Kotlin 2.2.21, Gradle 8.13). Android 15
   draws apps edge-to-edge, so the main screen keeps its content clear of the status bar, the gesture bar and the keyboard.
   A sync that runs as a foreground service stops cleanly when Android's 6-hours-a-day limit for such services (`onTimeout`)
-  is reached, and says so instead of crashing. Targeting Android 16 (API 36, needed only for Google Play) waits until it
-  can be tried on a phone, because it also turns on predictive back.
-- The workflow files use the current Node 24 versions of the GitHub actions (checkout v6, setup-java v5, setup-gradle v5,
-  upload-artifact v6). The Unzip workflow never changes `.github/`, so edit `.github/workflows/build-apk.yml` on GitHub by
-  hand when it changes (the SDK line installs platform 35).
+  is reached, and says so instead of crashing. Android 16 predictive back is handled; none of this has been tried on a phone
+  by the author of the change.
+- The Unzip workflow never changes `.github/`, so edit `.github/workflows/build-apk.yml` on GitHub by hand when it changes
+  (it installs platform 36 and Gradle 8.13, which this version needs).
 - AniList takes read queries only: `Guard.checkBody` refuses any other GraphQL document (a mutation).

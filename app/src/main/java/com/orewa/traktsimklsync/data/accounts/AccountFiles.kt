@@ -80,6 +80,16 @@ class AccountFiles(private val acc: SimklAccount, val dir: File) {
         FileIo.tryWrite(f("ledger.tsv"), m.values.joinToString("\n") { Ledger.encode(it) })
     }
 
+    /** Titles behind the gap keys, for choosing which ones to fix. */
+    fun loadGapNames(): Map<String, String> = FileIo.readLines(f("gap_names.tsv")).mapNotNull {
+        val i = it.indexOf('\t')
+        if (i > 0) Pair(it.substring(0, i), it.substring(i + 1)) else null
+    }.toMap()
+
+    fun saveGapNames(m: Map<String, String>) {
+        FileIo.tryWrite(f("gap_names.tsv"), m.entries.joinToString("\n") { it.key + "\t" + it.value.replace('\n', ' ') })
+    }
+
     fun loadUndone(): List<Long> = loadSet("undone_ids.txt").mapNotNull { it.toLongOrNull() }
     fun addUndone(ids: Collection<Long>) = saveSet("undone_ids.txt", loadSet("undone_ids.txt") + ids.map { it.toString() })
     fun clearUndone() {
@@ -208,7 +218,7 @@ class AccountFiles(private val acc: SimklAccount, val dir: File) {
             "synced_ids.txt", "unmatched_ids.txt", "unmatched_titles.txt", "unmatched_meta.txt",
             "numbering_overrides.txt", "retry_modes.txt", "verify_gaps.txt", "gap_tried.txt",
             "unmatched_keys.txt", "last_verify.txt", "ratings_sent.txt", "watchlist_sent.txt",
-            "dropped_sent.txt", "ledger.tsv", "undone_ids.txt"
+            "dropped_sent.txt", "ledger.tsv", "undone_ids.txt", "gap_names.tsv"
         )) {
             f(n).delete()
         }

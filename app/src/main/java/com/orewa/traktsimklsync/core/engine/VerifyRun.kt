@@ -1,5 +1,6 @@
 package com.orewa.traktsimklsync.core.engine
 
+import com.orewa.traktsimklsync.core.model.Play
 import com.orewa.traktsimklsync.data.store.TitleRules
 import com.orewa.traktsimklsync.core.model.AccountResult
 import com.orewa.traktsimklsync.core.model.SyncResult
@@ -119,8 +120,29 @@ internal object VerifyRun {
             showCount++
         }
 
-        val perAccount = (all.size + 99) / 100
-        SyncEngine.progressTotal = perAccount * usable.size
+        // Filtered accounts are compared only against what their filter lets through. That needs the history.
+        fun filtered(f: Filter) = f.needsGenres || f.from.isNotEmpty() || f.to.isNotEmpty()
+        var history: List<Play> = emptyList()
+        if (usable.any { filtered(it.filter) }) {
+            log("Reading your Trakt history, so each account's filters can be applied...")
+            history = Trakt.history(null, { m -> log(m) }, usable.any { it.filter.needsGenres }).plays
+        }
+        val lists = usable.map { acc ->
+            if (!filtered(acc.filter)) {
+                all
+            } else {
+                val (movies, shows) = allowed(history, acc.filter)
+                all.mapNotNull { v ->
+                    if (v.isMovie) {
+                        v.takeIf { it.key in movies }
+                    } else {
+                        val n = minOf(shows[v.key] ?: 0, v.traktEps)
+                        if (n == 0) null else VerifyItem(v.label, false, n, v.json, v.key)
+                    }
+                }
+            }
+        }
+        SyncEngine.progressTotal = lists.sumOf { (it.size + 99) / 100 }
         val multi = usable.size > 1
         val sections = ArrayList<String>()
         var missingEps = 0
@@ -128,10 +150,12 @@ internal object VerifyRun {
         var anyStopped = false
         var minLeft: Int? = null
         var base = 0
-        for (acc in usable) {
+        for ((index, acc) in usable.withIndex()) {
             SyncEngine.checkStop()
+            val mine = lists[index]
+            val perAccount = (mine.size + 99) / 100
             try {
-                val v = verifyAccount(acc, all, movieCount, showCount, base, perAccount, multi)
+                val v = verifyAccount(acc, mine, mine.count { it.isMovie }, mine.count { !it.isMovie }, base, perAccount, multi)
                 missingEps += v.missingEps
                 missingMovies += v.missingMovies
                 if (v.stopped) anyStopped = true
@@ -199,6 +223,7 @@ internal object VerifyRun {
         val gaps = ArrayList<Pair<String, Int>>()
         val missingMovies = ArrayList<String>()
         val gapKeys = HashSet<String>()
+        val gapNames = LinkedHashMap<String, String>()
         var i = 0
         var n = 0
         while (i < all.size) {
@@ -231,7 +256,12 @@ internal object VerifyRun {
                     } else {
                         missingMovies.add(v.label + (if (notMatched) " (not matched)" else ""))
                         if (canFix) {
-                            if (tried.contains(v.key)) stillDiffer++ else gapKeys.add(v.key)
+                            if (tried.contains(v.key)) {
+                                stillDiffer++
+                            } else {
+                                gapKeys.add(v.key)
+                                gapNames[v.key] = v.label
+                            }
                         }
                     }
                 } else {
@@ -246,7 +276,12 @@ internal object VerifyRun {
                         if (covered == 0) showsMissing++ else showsPartial++
                         gaps.add(Pair(v.label + (if (notMatched) " (not matched)" else ""), gap))
                         if (canFix) {
-                            if (tried.contains(v.key)) stillDiffer++ else gapKeys.add(v.key)
+                            if (tried.contains(v.key)) {
+                                stillDiffer++
+                            } else {
+                                gapKeys.add(v.key)
+                                gapNames[v.key] = "${v.label} - $gap episodes"
+                            }
                         }
                     }
                 }
@@ -295,6 +330,7 @@ internal object VerifyRun {
         val text = sb.toString().trim()
         acc.files.saveVerify(text)
         acc.files.saveGapKeys(gapKeys)
+        acc.files.saveGapNames(gapNames)
         for (line in text.split("\n")) alog(line)
         return AccVerify(text, missingEps, missingMovies.size, stopped, lastLeft)
     }

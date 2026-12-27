@@ -29,6 +29,15 @@ class Filter(
     }
 }
 
+/** The movie keys and per-show episode counts (specials left out) that [filter] lets through. */
+fun allowed(plays: List<Play>, filter: Filter): Pair<Set<String>, Map<String, Int>> {
+    val ok = plays.filter { filter.accepts(it) }
+    val movies = ok.filter { it.isMovie }.map { it.key }.toSet()
+    val shows = ok.filter { !it.isMovie && it.season > 0 }.groupBy { it.key }
+        .mapValues { e -> e.value.map { Ledger.itemKey(it) }.distinct().size }
+    return Pair(movies, shows)
+}
+
 /** One play that is known to be on Simkl. [run] is when this app sent it (0 = learned from a later full read). */
 class LedgerEntry(val play: Play, val run: Long)
 
@@ -174,6 +183,24 @@ object Reports {
             for (e in shows.entries.sortedByDescending { it.value }.take(5)) sb.append("${e.key} - ${e.value}\n")
         }
         return sb.toString().trim()
+    }
+
+    /** "Show S01E02 at 20:00" for everything airing on [day] (yyyy-MM-dd) in [zone]. */
+    fun airingOn(arr: JSONArray, zone: TimeZone, day: String): List<String> {
+        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.US)
+        dayFmt.timeZone = zone
+        timeFmt.timeZone = zone
+        val out = ArrayList<String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val at = utc(o.optString("first_aired")) ?: continue
+            if (dayFmt.format(at) != day) continue
+            val ep = o.optJSONObject("episode") ?: continue
+            val show = o.optJSONObject("show")?.optString("title") ?: continue
+            out.add("%s S%02dE%02d at %s".format(Locale.US, show, ep.optInt("season"), ep.optInt("number"), timeFmt.format(at)))
+        }
+        return out
     }
 
     fun calendar(arr: JSONArray, zone: TimeZone): String {

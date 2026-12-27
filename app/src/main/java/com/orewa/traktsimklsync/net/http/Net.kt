@@ -11,8 +11,8 @@ class StreamResult<T>(val status: Int, val value: T?, val retryAfter: String?, v
 
 object Net {
     const val APP_NAME = "trakt-simkl-sync"
-    const val APP_VERSION = "1.2"
-    const val USER_AGENT = "trakt-simkl-sync/1.2"
+    const val APP_VERSION = "1.3"
+    const val USER_AGENT = "trakt-simkl-sync/1.3"
 
     fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 

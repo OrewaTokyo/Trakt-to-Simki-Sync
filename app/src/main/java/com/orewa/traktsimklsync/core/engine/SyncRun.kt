@@ -126,6 +126,7 @@ internal object SyncRun {
         var newest = ""
         var planned = 0
         var deferred = false
+        var repairing: Set<String> = emptySet()
         val filter = acc.filter
         val ledger = acc.files.loadLedger()
 
@@ -240,6 +241,7 @@ internal object SyncRun {
 
         val now = nowSec()
         val skip = SyncEngine.takeSkip(dryRun || auto || isRepair)
+        val only = if (isRepair) SyncEngine.takeRepairOnly() else emptySet()
         SyncEngine.review = emptyList()
 
         // ---- Step 1: one small read that tells us whether anything changed since each account's last complete sync ----
@@ -346,7 +348,8 @@ internal object SyncRun {
             r.readFull = needFull
             r.newest = newest
             if (isRepair) {
-                val keys = r.acc.files.loadGapKeys()
+                val keys = r.acc.files.loadGapKeys().filter { only.isEmpty() || it in only }.toSet()
+                r.repairing = keys
                 val sel = wanted(r, r.entries).filter { keys.contains(it.key) }.sortedBy { it.watchedAt }
                 r.picked = Picked(sel, emptyList(), 0)
                 alog(r, "Repair: re-sending ${keys.size} title(s) Verify found gaps in.")
@@ -376,7 +379,7 @@ internal object SyncRun {
                 if (added) r.acc.files.saveLedger(r.ledger)
             }
             if (skip.isNotEmpty()) {
-                val kept = r.picked.fresh.filter { it.key !in skip }
+                val kept = r.picked.fresh.filter { it.id !in skip }
                 if (kept.size < r.picked.fresh.size) {
                     r.deferred = true
                     r.picked = Picked(kept, r.picked.newlyHeld, r.picked.held)
@@ -405,7 +408,12 @@ internal object SyncRun {
         }
         if (dryRun) {
             SyncEngine.review = active.flatMap { it.picked.fresh }.distinctBy { it.id }.groupBy { it.key }.map { (key, l) ->
-                ReviewRow(key, l[0].label, l[0].isMovie, l.size)
+                val episodes = l.groupBy { Ledger.itemKey(it) }.values
+                    .sortedWith(compareBy({ it[0].season }, { it[0].number }))
+                    .map { p ->
+                        ReviewEpisode("S%02dE%02d".format(p[0].season, p[0].number), p.map { it.id })
+                    }
+                ReviewRow(key, l[0].label, l[0].isMovie, episodes)
             }.sortedBy { it.label.lowercase() }
         }
         Diag.readMs = System.currentTimeMillis() - t0
@@ -856,8 +864,8 @@ internal object SyncRun {
             if (isRepair) {
                 if (!r.stoppedEarly) {
                     // Remember which titles were re-sent, so Verify does not offer them again if the numbers still differ.
-                    files.addGapTried(files.loadGapKeys())
-                    files.saveGapKeys(emptySet())
+                    files.addGapTried(r.repairing)
+                    files.saveGapKeys(files.loadGapKeys() - r.repairing)
                 }
                 alog(r, "Repair done. Run Verify again to check the result.")
             } else {

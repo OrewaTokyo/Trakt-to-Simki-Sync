@@ -128,7 +128,8 @@ object Store {
     }
 
     fun clearTrakt() {
-        p.edit().remove("trakt_access").remove("trakt_refresh").remove("trakt_expires").commit()
+        p.edit().remove("trakt_access").remove("trakt_refresh").remove("trakt_expires")
+            .remove("trakt_token_redirect").commit()
     }
 
     // ---- options ----
@@ -166,6 +167,27 @@ object Store {
     var syncRatingsWithSync: Boolean
         get() = gb("sync_ratings", false)
         set(v) = pb("sync_ratings", v)
+    /** Set when the login came from browser sign-in: the redirect address it must be renewed with. */
+    var traktTokenRedirect: String
+        get() = gs("trakt_token_redirect")
+        set(v) = ps("trakt_token_redirect", v)
+
+    var pkceVerifier: String
+        get() = gs("pkce_verifier")
+        set(v) = ps("pkce_verifier", v)
+
+    var pkceState: String
+        get() = gs("pkce_state")
+        set(v) = ps("pkce_state", v)
+
+    var episodeAlerts: Boolean
+        get() = gb("episode_alerts", false)
+        set(v) = pb("episode_alerts", v)
+
+    var lastEpisodeAlert: String
+        get() = gs("last_episode_alert")
+        set(v) = ps("last_episode_alert", v)
+
     var syncDroppedWithSync: Boolean
         get() = gb("sync_dropped", false)
         set(v) = pb("sync_dropped", v)

@@ -1,5 +1,7 @@
 package com.orewa.traktsimklsync.ui
 
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.app.KeyguardManager
 import android.os.SystemClock
 import com.orewa.traktsimklsync.background.job.MaintenanceJob
@@ -221,8 +223,25 @@ class MainActivity : Activity(), Actions {
         if (savedInstanceState == null) handleIntent(intent)
     }
 
+    private var backCallback: Any? = null
+
+    /** Android 13+ back handling: only claimed while there is a tab to go back from. */
+    private fun updateBack() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val current = backCallback as OnBackInvokedCallback?
+        if (tab != TAB_SYNC && current == null) {
+            val callback = OnBackInvokedCallback { selectTab(TAB_SYNC) }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+            backCallback = callback
+        } else if (tab == TAB_SYNC && current != null) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(current)
+            backCallback = null
+        }
+    }
+
     override fun selectTab(i: Int) {
         tab = i
+        updateBack()
         for (k in pages.indices) {
             val on = k == i
             pages[k].visibility = if (on) View.VISIBLE else View.GONE
@@ -248,7 +267,9 @@ class MainActivity : Activity(), Actions {
     }
 
     override fun feature(id: String) {
-        if (id == "backupFolder") {
+        if (id == "askNotifications") {
+            askNotifications()
+        } else if (id == "backupFolder") {
             try {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_FOLDER)
             } catch (e: Exception) {
@@ -649,27 +670,22 @@ class MainActivity : Activity(), Actions {
     }
 
     override fun onFixGaps() {
-        val n = SimklAccounts.gapTotal()
-        val some = SimklAccounts.all().count { it.gapCount > 0L }
-        val per = if (some > 1) " (in $some Simkl accounts)" else ""
-        confirm(
-            "Re-send the $n title(s) Verify found gaps in$per? This reads your full Trakt history once (about 15 Trakt requests) " +
-                "and sends only those titles to the account that is missing them.",
-            "Fix gaps"
-        ) {
-            saveKeysFromForm()
-            askNotifications()
-            startingUntil = System.currentTimeMillis() + 4000L
-            try {
-                SyncService.start(this, false, "repair", "Repair")
-            } catch (e: Exception) {
-                toast("Could not start the background service; repairing inside the app instead.")
-                SyncEngine.startRepair()
-            }
-            ui.postDelayed({ render() }, 4200L)
-            selectTab(TAB_LOG)
-            render()
+        feature("fixGaps")
+    }
+
+    internal fun runRepair() {
+        saveKeysFromForm()
+        askNotifications()
+        startingUntil = System.currentTimeMillis() + 4000L
+        try {
+            SyncService.start(this, false, "repair", "Repair")
+        } catch (e: Exception) {
+            toast("Could not start the background service; repairing inside the app instead.")
+            SyncEngine.startRepair()
         }
+        ui.postDelayed({ render() }, 4200L)
+        selectTab(TAB_LOG)
+        render()
     }
 
     /** A title Simkl could not match, with the key the sync uses for it (so it can be matched by hand or ignored). */

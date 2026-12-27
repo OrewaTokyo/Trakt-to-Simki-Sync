@@ -11,6 +11,7 @@
 
     <application
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="Trakt to Simkl"
         android:theme="@style/AppTheme">
@@ -66,5 +67,18 @@
                 android:resource="@xml/widget_info" />
         </receiver>
 
+        <activity
+            android:name=".net.auth.AuthRedirectActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="traktsimklsync"
+                    android:host="trakt" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

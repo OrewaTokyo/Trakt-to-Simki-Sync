@@ -23,6 +23,15 @@ object Trakt {
     /** Every OAuth route (sign-in, refresh) lives on the auth host. */
     const val AUTH = "https://auth.trakt.tv"
 
+    /** What a Trakt status means for the person, or null when there is nothing clearer to say than the number. */
+    fun problem(status: Int): String? = when (status) {
+        403 -> "Trakt refused this app (403). Check the Client ID, and that your GitHub account is linked at developer.trakt.tv/apps."
+        420 -> "Your Trakt account is over one of its limits (420). Check your list and history sizes on Trakt."
+        423 -> "Your Trakt account is locked (423). Contact Trakt support."
+        426 -> "Trakt only allows this with VIP (426)."
+        else -> null
+    }
+
     fun headers(token: String? = null): Map<String, String> {
         val h = HashMap<String, String>()
         h["trakt-api-version"] = "2"
@@ -65,17 +74,20 @@ object Trakt {
         body.put("refresh_token", refresh)
         body.put("client_id", Store.traktClientId)
         body.put("grant_type", "refresh_token")
-        if (Store.traktRedirect.isNotEmpty()) {
-            body.put("redirect_uri", Store.traktRedirect)
+        // A login from the browser sign-in renews with its own redirect address and never with a secret.
+        val own = Store.traktTokenRedirect
+        val redirect = own.ifEmpty { Store.traktRedirect }
+        if (redirect.isNotEmpty()) {
+            body.put("redirect_uri", redirect)
         }
-        val r = Net.call("POST", "$AUTH/oauth/token", headers(), json = withOptionalSecret(body))
+        val r = Net.call("POST", "$AUTH/oauth/token", headers(), json = if (own.isEmpty()) withOptionalSecret(body) else body)
         if (r.status >= 500 || r.status == 429) {
             throw SyncError("Trakt could not renew the login right now (${r.status}). It will work again later.", transient = true)
         }
         val o = r.obj()
         if (r.status != 200 || o == null || !o.has("access_token")) {
             throw SyncError(
-                "Trakt login could not be renewed (${r.status}). Tap 'Connect Trakt' again. " +
+                problem(r.status) ?: "Trakt login could not be renewed (${r.status}). Tap 'Connect Trakt' again. " +
                     "If this keeps happening, enter your Trakt app's redirect URI under API keys."
             )
         }
@@ -124,7 +136,7 @@ object Trakt {
                 val wait = r.header("retry-after") ?: "a few"
                 throw SyncError("Trakt is rate limiting this app (Trakt allows about 500 reads per 5 minutes). Try again in $wait seconds.", transient = true)
             }
-            if (r.status != 200) throw SyncError("Trakt $path returned ${r.status}: ${r.body.take(200)}", transient = r.status >= 500)
+            if (r.status != 200) throw SyncError(problem(r.status) ?: "Trakt $path returned ${r.status}: ${r.body.take(200)}", transient = r.status >= 500)
             return r
         }
         throw SyncError("Trakt rejected the login. Tap 'Connect Trakt' again.")
@@ -166,7 +178,7 @@ object Trakt {
                 val wait = r.retryAfter ?: "a few"
                 throw SyncError("Trakt is rate limiting this app (Trakt allows about 500 reads per 5 minutes). Try again in $wait seconds.", transient = true)
             }
-            if (r.status != 200 || r.value == null) throw SyncError("Trakt $path returned ${r.status}", transient = r.status >= 500)
+            if (r.status != 200 || r.value == null) throw SyncError(problem(r.status) ?: "Trakt $path returned ${r.status}", transient = r.status >= 500)
             return r
         }
         throw SyncError("Trakt rejected the login. Tap 'Connect Trakt' again.")
@@ -241,7 +253,7 @@ object Trakt {
         while (true) {
             Cancel.check()
             val since = if (startAt != null) "&start_at=" + Net.enc(startAt) else ""
-            val r = get("/sync/history?page=$page&limit=1000$since$extra")
+            val r = get("/sync/history?page=$page&limit=250$since$extra")
             if (page == 1) expected = r.header("x-pagination-item-count")?.toIntOrNull()
             val arr = r.arr() ?: JSONArray()
             for (i in 0 until arr.length()) {
