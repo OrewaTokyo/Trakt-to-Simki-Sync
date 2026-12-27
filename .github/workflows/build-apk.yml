@@ -47,7 +47,7 @@ jobs:
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDKM" ]; then
             yes | "$SDKM" --licenses > /dev/null || true
-            "$SDKM" "platforms;android-35" "build-tools;34.0.0"
+            "$SDKM" "platforms;android-36" "build-tools;36.0.0"
           else
             echo "sdkmanager not found; relying on Gradle to download the SDK"
           fi
@@ -71,7 +71,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic # the open-source cache; the default one has Gradle's own licence terms
-          gradle-version: "8.9"
+          gradle-version: "8.13"
 
       - name: Unit tests
         id: tests
